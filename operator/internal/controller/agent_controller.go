@@ -673,7 +673,7 @@ func dlpProxyContainer(name string, dlpCfg *resolvedDLPPolicy, upstream string, 
 			ReadOnly:  true,
 		})
 	}
-	return corev1.Container{
+	c := corev1.Container{
 		Name:            name,
 		Image:           DLPSidecarImage,
 		Env:             env,
@@ -694,6 +694,8 @@ func dlpProxyContainer(name string, dlpCfg *resolvedDLPPolicy, upstream string, 
 			},
 		},
 	}
+	withMetrics(&c, port)
+	return c
 }
 
 // dlpContainerName derives a DNS-1123-safe container name from a Model

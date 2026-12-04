@@ -92,6 +92,8 @@ func init() {
 			"over JSON or SSE; --upstream is the MCP server's base URL, direction defaults to both (env BAIRAV_DLP_MODE=mcp)")
 	dlpServeCmd.Flags().String("attachments", "audit",
 		"images, PDFs, audio and files: audit (forward and record) | block (refuse with 403) | scan (read images with OCR, experimental) (env BAIRAV_DLP_ATTACHMENTS)")
+	dlpServeCmd.Flags().String("metrics-listen", "",
+		"serve Prometheus metrics (counts only, never data) on this address, e.g. :9464; empty = off (env BAIRAV_DLP_METRICS_LISTEN)")
 	dlpServeCmd.Flags().String("ocr-url", "http://127.0.0.1:8095",
 		"attachments scan: the `bairav dlp ocr` server (env BAIRAV_DLP_OCR_URL)")
 	dlpServeCmd.Flags().String("upstream-health", "",
@@ -143,6 +145,7 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		"upstream-health": "BAIRAV_DLP_UPSTREAM_HEALTH",
 		"attachments":     "BAIRAV_DLP_ATTACHMENTS",
 		"ocr-url":         "BAIRAV_DLP_OCR_URL",
+		"metrics-listen":  "BAIRAV_DLP_METRICS_LISTEN",
 	}
 	for flagName, envKey := range envDefaults {
 		if !cmd.Flags().Changed(flagName) {
@@ -328,7 +331,9 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		u, _ := cmd.Flags().GetString("ocr-url")
 		ocr = dlp.NewHTTPOCR(u)
 	}
+	metrics := &dlp.Metrics{}
 	cfg := dlp.Config{
+		Metrics:       metrics,
 		Attachments:   attachments,
 		OCR:           ocr,
 		Provider:      provider,
@@ -391,6 +396,21 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(),
 		os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	// Metrics on their own port: callers of the model never see them, and
+	// a scraper needs no client token.
+	if ml, _ := cmd.Flags().GetString("metrics-listen"); ml != "" {
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", metrics)
+		msrv := &http.Server{Addr: ml, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			if err := msrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				fmt.Fprintf(os.Stderr, "bairav dlp: metrics listener: %v\n", err)
+			}
+		}()
+		go func() { <-ctx.Done(); _ = msrv.Close() }()
+		fmt.Fprintf(out, "  metrics:   http://%s/metrics\n", ml)
+	}
 
 	go func() {
 		<-ctx.Done()

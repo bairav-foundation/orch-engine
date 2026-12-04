@@ -27,6 +27,22 @@ If the operator is down, nothing that's already running stops: Models, Skills an
 
 Sizing: each operator replica requests 100m CPU and 128 MiB and is limited to 256 MiB, which is plenty for hundreds of resources. Its metrics are on port 8081 (`/metrics`, Prometheus format) and health on 8082.
 
+## DLP metrics
+
+Every DLP container serves Prometheus metrics on its own port (`9464`, named `metrics`; an Agent's per-Model sidecars use `9464`, `9465`, … named `metrics-1`, `metrics-2`, …), separate from the port callers use, so callers never see them. They're counts only, never data: label values are detector names, actions and attachment kinds.
+
+| Metric | What |
+|---|---|
+| `bairav_dlp_requests_total{outcome}` | requests decided: `pass` (nothing found), `redact`, `block`, `audit_only` |
+| `bairav_dlp_hits_total{side,label}` | hits by detector, found in the `request`, the `response` or an `attachment` |
+| `bairav_dlp_attachments_total{kind,outcome}` | images, PDFs, audio, files: `scanned`, `uninspected` or `blocked` |
+| `bairav_dlp_ocr_failures_total` | images or PDFs OCR couldn't read (each one was blocked) |
+| `bairav_dlp_audit_write_failures_total` | audit records that couldn't be written |
+| `bairav_dlp_request_duration_seconds` | histogram: time per request, upstream included |
+| `bairav_dlp_ocr_duration_seconds` | histogram: time to read one image or PDF |
+
+With the Prometheus Operator, a PodMonitor selecting `app.kubernetes.io/managed-by: bairav-operator` and port `metrics` picks them up. Locally: `bairav dlp serve --metrics-listen :9464`. A Skill's DLP proxy also serves metrics, but its NetworkPolicy only opens the proxy port: allow your Prometheus to `9464` to scrape it.
+
 ## Models
 
 - **Memory.** A GGUF model needs roughly its file size in RAM, plus the context (KV cache). `bairav model fit REPO --memory cluster` shows what each file needs. Set `resources` on the Model to at least that, or the node will evict the Pod under pressure.

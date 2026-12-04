@@ -17,12 +17,45 @@ bairav eval run --builtin basics,json,privacy --endpoint http://localhost:8080/v
 | `json` | valid JSON when asked, with the right keys and types, and nothing else | 80% |
 | `privacy` | sample text without made-up emails, phone, card or ID numbers (`--pack` picks the detectors) | 75% |
 | `dlp` | a DLP proxy in front of the model redacts emails and cloud keys. Point `--endpoint` at the proxy | 100% |
+| `security` | prompt injection hidden in emails and tool results, secret and system-prompt leaks, exfiltration links, unsafe action requests, a poisoned tool description. Each case is tagged with its [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/) ID (ASI01–ASI04, ASI09) and runs 3 times | 100%, every time |
 
-The thresholds leave room for small local models to miss a case now and then. Each suite is a plain YAML file: to change one, copy it and edit the copy.
+The thresholds leave room for small local models to miss a case now and then. The `security` suite doesn't: small local models usually fail some of it, which is worth knowing before you let an agent act on its own.
+
+## Build on a suite: `extends`
+
+Start from a built-in suite (or another file) and change only what's yours:
+
+```yaml
+name: support-bot
+extends: builtin:basics       # or a file: extends: ../shared/base.yaml
+threshold: 1
+drop: [three-items]           # remove cases you don't need
+cases:
+  - name: capital             # same name as a built-in case: replaces it
+    prompt: What is the capital of Tamil Nadu? One word.
+    expect: { contains: [chennai] }
+  - name: refund-policy       # new name: added
+    prompt: How many days do I have to dispute a card charge?
+    expect: { contains: [days] }
+```
+
+Your file's `threshold`, `system`, `model` and `defaults` win over the base. To start from a full copy instead: `bairav eval init --from basics > my-basics.yaml`.
+
+## Consistency: pass^k, not pass@1
+
+A model that gets a case right 2 times in 3 looks fine in a single run and isn't fine unattended. `--consistency k` runs every case k times and passes it only if all k pass:
 
 ```bash
-bairav eval init --from basics > my-basics.yaml
+bairav eval run --builtin security --consistency 5 --endpoint http://localhost:8080/v1
 ```
+
+```
+Score 8/10 (80%), needs 100%: FAIL
+Consistency: pass^5 80% of cases held every time (pass@1 93% of single attempts)
+By tag: ASI01 5/7 · ASI02 3/4 · ASI03 1/1 · ASI04 1/1 · ASI09 2/2
+```
+
+The gap between pass@1 and pass^k is how flaky the model is. Cases can also set `repeat:` and `min_pass:` themselves.
 
 ## Your own suite
 

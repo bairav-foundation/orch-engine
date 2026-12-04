@@ -4,6 +4,8 @@
 package controller
 
 import (
+	"fmt"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -37,6 +39,31 @@ func ocrContainer() corev1.Container {
 			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
 		},
 	}
+}
+
+// dlpMetricsBasePort is where DLP containers serve Prometheus metrics
+// (counts only). An Agent's per-Model sidecars listen on 9100, 9101, ...,
+// so their metrics go on 9464, 9465, ...; everything else uses 9464.
+const dlpMetricsBasePort = int32(9464)
+
+func dlpMetricsPort(proxyPort int32) int32 {
+	if proxyPort >= dlpSidecarBasePort && proxyPort < dlpSidecarBasePort+100 {
+		return dlpMetricsBasePort + (proxyPort - dlpSidecarBasePort)
+	}
+	return dlpMetricsBasePort
+}
+
+// withMetrics turns on a DLP container's metrics listener and names the
+// port ("metrics", or "metrics-N" for an Agent's Nth sidecar) so a
+// PodMonitor or scrape config can find it.
+func withMetrics(c *corev1.Container, proxyPort int32) {
+	mp := dlpMetricsPort(proxyPort)
+	name := "metrics"
+	if n := mp - dlpMetricsBasePort; n > 0 {
+		name = fmt.Sprintf("metrics-%d", n)
+	}
+	setEnv(c, "BAIRAV_DLP_METRICS_LISTEN", fmt.Sprintf(":%d", mp))
+	c.Ports = append(c.Ports, corev1.ContainerPort{Name: name, ContainerPort: mp, Protocol: corev1.ProtocolTCP})
 }
 
 // withOCR adds the OCR container to a Pod's containers once.

@@ -65,8 +65,12 @@ func TestWithModelDLP(t *testing.T) {
 	if pe["BAIRAV_DLP_PACK"].Value != "global-safe,india" {
 		t.Errorf("packs: %q", pe["BAIRAV_DLP_PACK"].Value)
 	}
-	if len(proxy.Ports) != 1 || proxy.Ports[0].ContainerPort != 8080 {
-		t.Errorf("proxy ports: %v", proxy.Ports)
+	if len(proxy.Ports) != 2 || proxy.Ports[0].ContainerPort != 8080 ||
+		proxy.Ports[1].Name != "metrics" || proxy.Ports[1].ContainerPort != 9464 {
+		t.Errorf("proxy ports (service + metrics): %v", proxy.Ports)
+	}
+	if envAsMap(proxy.Env)["BAIRAV_DLP_METRICS_LISTEN"] != ":9464" {
+		t.Error("proxy must serve metrics on :9464")
 	}
 	if proxy.ReadinessProbe == nil || proxy.ReadinessProbe.HTTPGet == nil || proxy.ReadinessProbe.HTTPGet.Path != "/healthz" {
 		t.Error("proxy should be probed on its own /healthz (not audited, not forwarded)")

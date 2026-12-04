@@ -146,8 +146,9 @@ func (r *ModelReconciler) buildGatewayDeployment(m *orchv1alpha1.Model, labels m
 			},
 		},
 	}
+	pod := &d.Spec.Template.Spec
+	withMetrics(&pod.Containers[0], port)
 	if c.DLPAttachments == string(orchv1alpha1.DLPAttachmentsScan) {
-		pod := &d.Spec.Template.Spec
 		pod.Containers = withOCR(pod.Containers)
 	}
 	return d

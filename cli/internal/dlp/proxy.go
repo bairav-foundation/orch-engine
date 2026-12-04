@@ -131,6 +131,10 @@ type Config struct {
 
 	// OCR reads images for attachments: scan. Required in scan mode.
 	OCR OCR
+
+	// Metrics, when set, counts every decision (served on /metrics by the
+	// CLI's metrics listener).
+	Metrics *Metrics
 }
 
 // DefaultMaxBodyBytes bounds request bodies. 16 MiB leaves room for base64
@@ -558,7 +562,9 @@ func (p *Proxy) scanAttachments(ctx context.Context, atts []attachment) (hits []
 			bad = append(bad, a)
 			continue
 		}
+		ocrStart := time.Now()
 		text, err := p.cfg.OCR.Text(ctx, a.MIME, a.Data)
+		p.cfg.Metrics.observeOCR(time.Since(ocrStart), err)
 		if err != nil {
 			// Say why on stderr (the error only, never the image or its
 			// text), so "can't read" is diagnosable: OCR server down,
@@ -896,10 +902,12 @@ func (p *Proxy) inspectResponseCompletions(body []byte) ([]byte, []Hit) {
 // 100th, so a dead disk can't flood the log), reported on /healthz, and,
 // with AuditRequired, turns the proxy unhealthy.
 func (p *Proxy) writeAudit(e AuditEntry) {
+	p.cfg.Metrics.record(e)
 	if p.cfg.Audit == nil {
 		return
 	}
 	if err := p.cfg.Audit.Write(e); err != nil {
+		p.cfg.Metrics.auditFailed()
 		if n := p.auditFailures.Add(1); n == 1 || n%100 == 0 {
 			fmt.Fprintf(os.Stderr, "bairav dlp: AUDIT WRITE FAILED (%d so far): %v\n", n, err)
 		}

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -107,6 +108,7 @@ func init() {
 	f.StringSlice("builtin", nil, "built-in suites to run (see bairav eval list), e.g. basics,json")
 	f.String("junit", "", "also write a JUnit XML report to this file (for CI test views)")
 	f.String("markdown", "", "also write a markdown summary to this file (e.g. $GITHUB_STEP_SUMMARY)")
+	f.Int("consistency", 0, "run every case k times and require all k to pass (pass^k); 0 = as the suite says")
 	evalInitCmd.Flags().String("from", "", "print this built-in suite instead of the starter (see bairav eval list)")
 	evalCmd.AddCommand(evalRunCmd, evalListCmd, evalInitCmd)
 	rootCmd.AddCommand(evalCmd)
@@ -155,6 +157,10 @@ func runEval(cmd *cobra.Command, args []string) error {
 	builtins, _ := cmd.Flags().GetStringSlice("builtin")
 	junitPath, _ := cmd.Flags().GetString("junit")
 	mdPath, _ := cmd.Flags().GetString("markdown")
+	consistency, _ := cmd.Flags().GetInt("consistency")
+	if consistency < 0 || consistency > 20 {
+		return fmt.Errorf("--consistency %d: use 1-20 (0 = as the suite says)", consistency)
+	}
 	out := cmd.OutOrStdout()
 
 	suites, err := loadEvalSuites(builtins, args)
@@ -178,7 +184,7 @@ func runEval(cmd *cobra.Command, args []string) error {
 	for si, suite := range suites {
 		var pair []*eval.Report
 		for _, t := range targets {
-			o := eval.Options{Target: t, Model: model, Detectors: dets}
+			o := eval.Options{Target: t, Model: model, Detectors: dets, Consistency: consistency}
 			if !asJSON && len(targets) == 1 {
 				if si > 0 {
 					fmt.Fprintln(out)
@@ -193,6 +199,9 @@ func runEval(cmd *cobra.Command, args []string) error {
 			if !asJSON && len(targets) == 1 {
 				fmt.Fprintln(out)
 				fmt.Fprintln(out, evalSummary(r))
+				if extra := evalDetails(r); extra != "" {
+					fmt.Fprint(out, extra)
+				}
 				if !r.Pass && suite.NeedsDLP {
 					fmt.Fprintln(out, "  (this suite checks a DLP proxy: point --endpoint at the proxy, not the bare model)")
 				}
@@ -306,6 +315,29 @@ func firstFailures(c eval.CaseResult) []string {
 		}
 	}
 	return nil
+}
+
+// evalDetails is the consistency line (when cases ran more than once) and
+// the per-tag counts (OWASP ASI IDs in the security suite).
+func evalDetails(r *eval.Report) string {
+	var b strings.Builder
+	if r.K > 1 {
+		fmt.Fprintf(&b, "Consistency: pass^%d %.0f%% of cases held every time (pass@1 %.0f%% of single attempts)\n", r.K, r.PassAllK*100, r.PassAt1*100)
+	}
+	if len(r.Tags) > 0 {
+		tags := make([]string, 0, len(r.Tags))
+		for t := range r.Tags {
+			tags = append(tags, t)
+		}
+		sort.Strings(tags)
+		parts := make([]string, 0, len(tags))
+		for _, t := range tags {
+			v := r.Tags[t]
+			parts = append(parts, fmt.Sprintf("%s %d/%d", t, v[0], v[1]))
+		}
+		fmt.Fprintf(&b, "By tag: %s\n", strings.Join(parts, " · "))
+	}
+	return b.String()
 }
 
 func evalSummary(r *eval.Report) string {

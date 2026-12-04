@@ -75,3 +75,17 @@ func TestAttachmentsScan_AddsOCRContainer(t *testing.T) {
 		t.Fatalf("gateway with scan: %d containers", len(cs))
 	}
 }
+
+// An Agent's per-Model sidecars get one metrics port each, named apart.
+func TestDLPMetricsPorts(t *testing.T) {
+	for port, want := range map[int32]int32{8080: 9464, 9100: 9464, 9101: 9465, 9103: 9467, 3000: 9464} {
+		if got := dlpMetricsPort(port); got != want {
+			t.Errorf("proxy %d: metrics %d, want %d", port, got, want)
+		}
+	}
+	c := corev1.Container{}
+	withMetrics(&c, 9102)
+	if len(c.Ports) != 1 || c.Ports[0].Name != "metrics-2" || c.Ports[0].ContainerPort != 9466 {
+		t.Fatalf("ports: %+v", c.Ports)
+	}
+}

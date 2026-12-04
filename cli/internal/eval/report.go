@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 )
 
@@ -113,6 +114,23 @@ func WriteMarkdown(w io.Writer, reports []*Report) error {
 		}
 		fmt.Fprintf(&b, "| %s | `%s` | %d/%d (%.0f%%) | %.0f%% | %s |\n",
 			mdCell(r.Suite), mdCell(r.Target), r.Passed, r.Total, r.Score*100, r.Threshold*100, verdict)
+	}
+	for _, r := range reports {
+		if r.K > 1 {
+			fmt.Fprintf(&b, "\n**%s** consistency: pass^%d %.0f%% (pass@1 %.0f%%)\n", mdCell(r.Suite), r.K, r.PassAllK*100, r.PassAt1*100)
+		}
+		if len(r.Tags) > 0 {
+			tags := make([]string, 0, len(r.Tags))
+			for t := range r.Tags {
+				tags = append(tags, t)
+			}
+			sort.Strings(tags)
+			parts := make([]string, 0, len(tags))
+			for _, t := range tags {
+				parts = append(parts, fmt.Sprintf("%s %d/%d", mdCell(t), r.Tags[t][0], r.Tags[t][1]))
+			}
+			fmt.Fprintf(&b, "\n**%s** by tag: %s\n", mdCell(r.Suite), strings.Join(parts, " · "))
+		}
 	}
 	for _, r := range reports {
 		var failed []CaseResult

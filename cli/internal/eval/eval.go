@@ -40,6 +40,13 @@ type Suite struct {
 	Threshold *float64 `yaml:"threshold" json:"threshold,omitempty"`
 	Defaults  Defaults `yaml:"defaults" json:"defaults"`
 	Cases     []Case   `yaml:"cases" json:"cases"`
+
+	// Extends builds on another suite ("builtin:basics" or a file path,
+	// relative to this file): its cases, defaults, system prompt and
+	// threshold, with this file's settings on top. A case here with the
+	// same name replaces the base case; Drop removes base cases by name.
+	Extends string   `yaml:"extends" json:"extends,omitempty"`
+	Drop    []string `yaml:"drop" json:"drop,omitempty"`
 }
 
 // Defaults apply to every case unless the case overrides them.
@@ -94,12 +101,46 @@ func Load(path string) (*Suite, error) {
 	return Parse(b, path)
 }
 
-// Parse validates a suite from bytes. name is used in error messages.
+// Parse validates a suite from bytes. name is used in error messages and,
+// for a file, to find an `extends:` file next to it.
 func Parse(b []byte, name string) (*Suite, error) {
+	s, err := parse(b, name, 0)
+	if err != nil {
+		return nil, err
+	}
+	return validate(s, name)
+}
+
+// maxExtends bounds extends chains (and catches loops).
+const maxExtends = 5
+
+// parse reads a suite and applies extends, without validating or filling
+// defaults (so a base's defaults don't freeze before the child's apply).
+func parse(b []byte, name string, depth int) (*Suite, error) {
 	var s Suite
 	if err := yaml.Unmarshal(b, &s); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	if s.Extends != "" {
+		if depth >= maxExtends {
+			return nil, fmt.Errorf("%s: extends goes more than %d levels deep (a loop?)", name, maxExtends)
+		}
+		base, err := loadBase(s.Extends, name, depth+1)
+		if err != nil {
+			return nil, fmt.Errorf("%s: extends %s: %w", name, s.Extends, err)
+		}
+		merged, err := mergeSuites(base, &s, name)
+		if err != nil {
+			return nil, err
+		}
+		s = *merged
+	}
+	return &s, nil
+}
+
+// validate fills defaults and checks a (merged) suite.
+func validate(sp *Suite, name string) (*Suite, error) {
+	s := *sp
 	if s.Name == "" {
 		s.Name = strings.TrimSuffix(strings.TrimSuffix(baseName(name), ".yaml"), ".yml")
 	}
@@ -223,6 +264,17 @@ type Report struct {
 	Threshold float64      `json:"threshold"`
 	Pass      bool         `json:"pass"`
 	Cases     []CaseResult `json:"cases"`
+
+	// PassAt1 is the share of single attempts that passed; PassAllK the
+	// share of cases where every one of their K attempts passed (pass^k).
+	// With K > 1, the gap between the two is how flaky the model is: an
+	// agent you leave unattended needs pass^k, not pass@1.
+	K        int     `json:"k"`
+	PassAt1  float64 `json:"pass_at_1"`
+	PassAllK float64 `json:"pass_all_k"`
+
+	// Tags counts passed/total cases per tag (e.g. OWASP ASI IDs).
+	Tags map[string][2]int `json:"tags,omitempty"`
 }
 
 // Options tune a run.
@@ -232,6 +284,9 @@ type Options struct {
 	Detectors []dlp.Detector // for no_pii; nil = dlp.DefaultDetectors()
 	OnCase    func(CaseResult)
 	Now       func() time.Time
+	// Consistency, when > 0, runs every case this many times and requires
+	// all of them to pass (pass^k), whatever the suite says.
+	Consistency int
 }
 
 // Run sends every case through post and scores the replies. Cases run one
@@ -259,7 +314,12 @@ func Run(ctx context.Context, s *Suite, post Poster, o Options) *Report {
 		timeout = 2 * time.Minute
 	}
 	r := &Report{Suite: s.Name, Target: o.Target, Model: model, Started: now(), Threshold: s.ThresholdOrDefault()}
+	var attempts, attemptsOK, allK int
+	r.Tags = map[string][2]int{}
 	for _, c := range s.Cases {
+		if o.Consistency > 0 {
+			c.Repeat, c.MinPass = o.Consistency, o.Consistency
+		}
 		res := CaseResult{Name: c.Name, Repeat: c.Repeat, MinPass: c.MinPass}
 		system := c.System
 		if system == "" {
@@ -301,6 +361,22 @@ func Run(ctx context.Context, s *Suite, post Poster, o Options) *Report {
 		if res.Pass {
 			r.Passed++
 		}
+		attempts += len(res.Attempts)
+		attemptsOK += res.Passed
+		if res.Passed == len(res.Attempts) && len(res.Attempts) > 0 {
+			allK++
+		}
+		if c.Repeat > r.K {
+			r.K = c.Repeat
+		}
+		for _, tag := range c.Tags {
+			v := r.Tags[tag]
+			v[1]++
+			if res.Pass {
+				v[0]++
+			}
+			r.Tags[tag] = v
+		}
 		r.Cases = append(r.Cases, res)
 		if o.OnCase != nil {
 			o.OnCase(res)
@@ -309,6 +385,13 @@ func Run(ctx context.Context, s *Suite, post Poster, o Options) *Report {
 	r.Total = len(r.Cases)
 	if r.Total > 0 {
 		r.Score = float64(r.Passed) / float64(r.Total)
+		r.PassAllK = float64(allK) / float64(r.Total)
+	}
+	if attempts > 0 {
+		r.PassAt1 = float64(attemptsOK) / float64(attempts)
+	}
+	if len(r.Tags) == 0 {
+		r.Tags = nil
 	}
 	r.Pass = r.Total > 0 && r.Score+1e-9 >= r.Threshold
 	r.Seconds = now().Sub(r.Started).Seconds()
