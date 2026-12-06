@@ -112,7 +112,7 @@ func withModelDLP(d *appsv1.Deployment, dlp *resolvedDLPPolicy, port int32) {
 		PeriodSeconds: 5,
 	}
 	spec.Containers = append(spec.Containers, proxy)
-	if dlp.attachments == orchv1alpha1.DLPAttachmentsScan {
+	if dlp.attachments.ReadsAttachments() {
 		spec.Containers = withOCR(spec.Containers)
 	}
 

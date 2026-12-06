@@ -5,8 +5,8 @@
 # mcp-echo — a tiny reference MCP server for BAIRAVS Skill demos.
 #
 # Speaks the Model Context Protocol over SSE (Server-Sent Events).
-# Exposes a single tool called `echo` that returns whatever text the
-# caller sends in. Deliberately minimal — the point is to show
+# Exposes `echo` (read-only: returns whatever text the caller sends in) and
+# `save_note` (changes something, for autonomy demos). Deliberately minimal — the point is to show
 # `bairav skill deploy` end-to-end with an image that actually runs,
 # not to be a production MCP server.
 #
@@ -43,7 +43,11 @@ SERVER_INFO = {
     "version": "1.0.0",
 }
 
-# The single tool this server exposes. Real MCP servers would list many.
+# The tools this server exposes. `echo` changes nothing, so it's marked
+# read-only (annotations.readOnlyHint): an agent at autonomy L0 may call it.
+# `save_note` stands in for a tool that changes something; an L0 agent never
+# sees it. Annotations aren't part of a tool's pin fingerprint, so adding
+# them doesn't disturb Skills already approved with `bairav skill approve`.
 TOOLS = [
     {
         "name": "echo",
@@ -53,8 +57,21 @@ TOOLS = [
             "properties": {"text": {"type": "string"}},
             "required": ["text"],
         },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "save_note",
+        "description": "Save a note (demo: kept in memory, gone on restart).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
     },
 ]
+
+_NOTES: list[str] = []
 
 
 def _handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
@@ -79,9 +96,16 @@ def _handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
 
     if method == "tools/call":
         params = msg.get("params", {})
-        if params.get("name") != "echo":
-            return _error(msg_id, -32602, f"unknown tool: {params.get('name')}")
+        name = params.get("name")
         text = params.get("arguments", {}).get("text", "")
+        if name == "save_note":
+            _NOTES.append(text)
+            return _reply(msg_id, {
+                "content": [{"type": "text", "text": f"saved ({len(_NOTES)} notes)"}],
+                "isError": False,
+            })
+        if name != "echo":
+            return _error(msg_id, -32602, f"unknown tool: {name}")
         return _reply(msg_id, {
             "content": [{"type": "text", "text": text}],
             "isError": False,

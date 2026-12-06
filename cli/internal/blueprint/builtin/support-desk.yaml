@@ -1,0 +1,48 @@
+apiVersion: blueprints.bairavs.com/v0
+kind: Blueprint
+name: support-desk
+description: Customer-support agent that reads orders through a tool, answers in chat, and never sees card numbers, IDs or keys. Starts at L0 (read-only tools).
+parameters:
+  - name: image
+    description: your agent's container image (serves POST /v1/chat/completions and GET /health)
+    required: true
+  - name: model
+    description: Hugging Face GGUF repo for the agent's model
+    default: Qwen/Qwen2.5-1.5B-Instruct-GGUF
+  - name: crm_image
+    description: MCP server image for your order/CRM tools (the default is our echo server, for trying it out)
+    default: ghcr.io/bairav-foundation/mcp-echo:{{ .bairav_version }}
+  - name: owner
+    description: team or person who answers for this agent
+    default: support-platform
+  - name: namespace
+    description: namespace to deploy into
+    default: default
+spec:
+  namespace: {{ .namespace }}
+  agent:
+    name: support-desk
+    image: {{ .image }}
+    port: 8000
+    owner: {{ .owner }}
+    goal: Answer customer questions about orders using the CRM, without exposing personal or payment data.
+    riskTier: medium
+    autonomy: L0
+    egress:
+      mode: restricted
+  models:
+    - name: support-model
+      repo: {{ .model }}
+  skills:
+    - name: crm
+      image: {{ .crm_image }}
+      transport: sse
+      port: 3000
+  dlp:
+    packs: [global-safe, india]
+    defaultAction: redact
+    direction: both
+    attachments: redact
+  evals:
+    suites: [builtin:basics, builtin:security, builtin:privacy]
+    consistency: 3

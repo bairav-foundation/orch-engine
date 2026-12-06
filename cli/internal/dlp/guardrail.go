@@ -148,7 +148,7 @@ func (g *Guardrail) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	attBlocked := false
 	if len(req.Images) > 0 {
 		switch p.cfg.Attachments {
-		case AttachmentsScan:
+		case AttachmentsScan, AttachmentsRedact: // LiteLLM can't take a changed image back: redact reads and blocks
 			atts := make([]attachment, 0, len(req.Images))
 			for _, im := range req.Images {
 				atts = append(atts, fromRef(im, KindImage))

@@ -69,6 +69,8 @@ flowchart LR
     - 12 kinds of credentials (OpenAI, Anthropic, GitHub, Slack, Stripe, Google, Hugging Face, AWS, Azure, JWT, private keys)
 
     It fails closed on anything it can't parse.
+- **Autonomy is earned, not configured.** Agents start at L0: they see and call only tools their MCP server marks read-only. A higher level only takes effect after `bairav agent promote` records a clean pass^k on the security suite (prompt injection, leaks, exfiltration, tool poisoning), mapped to the [OWASP Top 10 for Agentic Applications](docs/owasp-agentic.md).
+- **A whole agent setup from one file.** `bairav blueprint deploy support-desk --set image=...` creates the model, tools, DLP policy, network limits and eval gate together, after checking them against secure-by-default rules ([blueprints](docs/blueprints.md)).
 - **Self-hosted, Apache-2.0.** Nothing leaves your machine or cluster unless you point a model at a provider.
 
 ## Install
@@ -93,6 +95,7 @@ Build from source instead (Go 1.22+): `make rebuild-all`, then use `bin/bairav`.
 
 | Goal | Doc |
 |------|-----|
+| A whole agent setup from one blueprint, secure by default | [docs/blueprints.md](docs/blueprints.md) |
 | Deploy a model (docker, k8s, bare process) | [docs/quickstart-model.md](docs/quickstart-model.md) |
 | Model + MCP skill + agent as one graph | [docs/quickstart-docker-graph.md](docs/quickstart-docker-graph.md) |
 | MCP servers as Skills: DLP on tool calls, remote servers | [docs/quickstart-skill.md](docs/quickstart-skill.md) |
@@ -106,7 +109,8 @@ Build from source instead (Go 1.22+): `make rebuild-all`, then use `bin/bairav`.
 | Cross-namespace access (AccessGrant) | [docs/quickstart-cross-namespace.md](docs/quickstart-cross-namespace.md) |
 | The dashboard | [docs/quickstart-dashboard.md](docs/quickstart-dashboard.md) |
 | Kubernetes setup | [docs/quickstart-k8s.md](docs/quickstart-k8s.md) |
-| Running in production: checklist, HA, egress, tool pinning, support | [docs/production.md](docs/production.md) |
+| Running in production: checklist, HA, earned autonomy, egress, tool pinning, support | [docs/production.md](docs/production.md) |
+| OWASP agentic risks: what's covered, how to test it | [docs/owasp-agentic.md](docs/owasp-agentic.md) |
 | Verify signatures, SBOMs and provenance | [docs/verify-release.md](docs/verify-release.md) |
 
 Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How this was built: [HISTORY.md](HISTORY.md).
@@ -116,6 +120,7 @@ Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How this was built: 
 Alpha (see the [releases](https://github.com/bairav-foundation/orch-engine/releases) for the current version, and [versions and support](docs/production.md#versions-and-support)). The CRDs are `orch.bairavs.com/v1alpha1` (the Kubernetes API version, which stays at v1alpha1 until the fields settle; it is not the release number). Known limits today:
 - CPU serving via llama.cpp by default; vLLM on GPU nodes is experimental (`--backend vllm`, Kubernetes only)
 - DLP is pattern-based: no names or addresses yet
+- Autonomy: L0 (read-only tools) is enforced; approvals and budgets for L1 to L3 are planned
 - No Helm chart yet
 
 Issues and ideas are very welcome.

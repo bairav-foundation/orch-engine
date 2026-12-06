@@ -98,7 +98,7 @@ spec:
                     inside its container. Default "-" = stdout.
                 attachments:
                   type: string
-                  enum: [audit, block, scan]
+                  enum: [audit, block, scan, redact]
                   description: |
                     Images, PDFs, audio and files in a request. audit (the
                     default when unset): forward and record as

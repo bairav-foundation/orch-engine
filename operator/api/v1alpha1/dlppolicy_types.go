@@ -155,7 +155,7 @@ type DLPPolicySpec struct {
 }
 
 // DLPAttachments is the policy for attachments (images, PDFs, audio, files).
-// +kubebuilder:validation:Enum=audit;block;scan
+// +kubebuilder:validation:Enum=audit;block;scan;redact
 type DLPAttachments string
 
 // DLPAttachments values.
@@ -166,7 +166,15 @@ const (
 	// added to the Pod) and blocks on a hit or on anything unreadable.
 	// Experimental.
 	DLPAttachmentsScan DLPAttachments = "scan"
+	// DLPAttachmentsRedact reads like scan, and blacks out hits in PNG and
+	// JPEG images instead of blocking (PDF hits still block).
+	DLPAttachmentsRedact DLPAttachments = "redact"
 )
+
+// ReadsAttachments reports whether the mode needs the OCR container.
+func (a DLPAttachments) ReadsAttachments() bool {
+	return a == DLPAttachmentsScan || a == DLPAttachmentsRedact
+}
 
 // DLPPolicyStatus reports observed state. Minimal by design — a policy
 // is config, not a workload.

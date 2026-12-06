@@ -451,10 +451,15 @@ func (r *AgentReconciler) buildDeployment(a *orchv1alpha1.Agent, deps *resolvedW
 			Value: modelEndpoints[m.name],
 		})
 	}
-	for _, s := range deps.skills {
+	guarded := guardsTools(a)
+	for i, s := range deps.skills {
+		endpoint := s.endpoint
+		if guarded {
+			endpoint = toolGuardEndpoint(s, i) // autonomy L0: read-only tools via the guard
+		}
 		env = append(env, corev1.EnvVar{
 			Name:  fmt.Sprintf("BAIRAV_SKILL_%s_ENDPOINT", envKey(s.name)),
-			Value: s.endpoint,
+			Value: endpoint,
 		}, corev1.EnvVar{
 			Name:  fmt.Sprintf("BAIRAV_SKILL_%s_TRANSPORT", envKey(s.name)),
 			Value: string(s.transport),
@@ -512,7 +517,12 @@ func (r *AgentReconciler) buildDeployment(a *orchv1alpha1.Agent, deps *resolvedW
 	// spec.dlpRef is set). Empty slice when DLP is not enabled — the
 	// Pod spec then looks identical to the no-DLP shape.
 	containers := append([]corev1.Container{agentContainer}, sidecars...)
-	if deps.dlp != nil && deps.dlp.attachments == orchv1alpha1.DLPAttachmentsScan && len(sidecars) > 0 {
+	if guarded {
+		for i, s := range deps.skills {
+			containers = append(containers, toolGuardContainer(a, s, i))
+		}
+	}
+	if deps.dlp != nil && deps.dlp.attachments.ReadsAttachments() && len(sidecars) > 0 {
 		containers = withOCR(containers)
 	}
 
@@ -802,6 +812,7 @@ func (r *AgentReconciler) setPhaseWaiting(ctx context.Context, a *orchv1alpha1.A
 	newStatus.ObservedGeneration = a.Generation
 	newStatus.BoundModels = deps.modelNames()
 	newStatus.BoundSkills = deps.skillNames()
+	applyAutonomyStatus(a, &newStatus)
 	msg := waitingMessage(deps)
 	meta.SetStatusCondition(&newStatus.Conditions, metav1.Condition{
 		Type:    "Progressing",
@@ -869,6 +880,7 @@ func (r *AgentReconciler) computeStatus(a *orchv1alpha1.Agent, d *appsv1.Deploym
 	out.ObservedGeneration = a.Generation
 	out.BoundModels = deps.modelNames()
 	out.BoundSkills = deps.skillNames()
+	applyAutonomyStatus(a, out)
 
 	port := a.Spec.Service.Port
 	if port == 0 {
@@ -917,6 +929,7 @@ func (r *AgentReconciler) computeStatus(a *orchv1alpha1.Agent, d *appsv1.Deploym
 
 func agentStatusChanged(a, b orchv1alpha1.AgentStatus) bool {
 	if a.Phase != b.Phase ||
+		a.Autonomy != b.Autonomy ||
 		a.Endpoint != b.Endpoint ||
 		a.ObservedGeneration != b.ObservedGeneration ||
 		len(a.BoundModels) != len(b.BoundModels) ||

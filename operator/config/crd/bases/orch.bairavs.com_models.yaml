@@ -87,7 +87,7 @@ spec:
                       enum: [redact, block, audit_only]
                     dlpAttachments:
                       type: string
-                      enum: [audit, block, scan]
+                      enum: [audit, block, scan, redact]
                       description: |
                         Images, PDFs, audio and files in a request. audit
                         (default when unset): forward and record. block:

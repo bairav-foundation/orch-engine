@@ -175,7 +175,7 @@ type ModelCloudSpec struct {
 	// "block" (refuse with 403) or "scan" (read images with OCR; block on a
 	// hit or anything unreadable; experimental).
 	// +optional
-	// +kubebuilder:validation:Enum=audit;block;scan
+	// +kubebuilder:validation:Enum=audit;block;scan;redact
 	DLPAttachments string `json:"dlpAttachments,omitempty"`
 
 	// Image overrides the gateway image (default bairav/dlp:laptop).

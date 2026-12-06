@@ -1,0 +1,39 @@
+apiVersion: blueprints.bairavs.com/v0
+kind: Blueprint
+name: internal-helpdesk
+description: IT helpdesk agent for employees. Low risk, but keys, passwords and emails still never reach the model, and screenshots are read.
+parameters:
+  - name: image
+    description: your agent's container image (serves POST /v1/chat/completions and GET /health)
+    required: true
+  - name: model
+    description: Hugging Face GGUF repo for the agent's model
+    default: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+  - name: owner
+    description: team or person who answers for this agent
+    default: it-ops
+  - name: namespace
+    description: namespace to deploy into
+    default: default
+spec:
+  namespace: {{ .namespace }}
+  agent:
+    name: internal-helpdesk
+    image: {{ .image }}
+    owner: {{ .owner }}
+    goal: Help employees with IT questions (access, devices, how-tos) without ever handling credentials.
+    riskTier: low
+    autonomy: L0
+    egress:
+      mode: restricted
+  models:
+    - name: helpdesk-model
+      repo: {{ .model }}
+  dlp:
+    packs: [global-safe]
+    defaultAction: redact
+    direction: both
+    attachments: scan
+  evals:
+    suites: [builtin:basics, builtin:security]
+    consistency: 3

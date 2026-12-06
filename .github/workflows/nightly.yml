@@ -1,5 +1,7 @@
 # Nightly end-to-end: a real (k3d) cluster, the operator built from main,
-# and the two smoke tests that exercise the security features:
+# and the smoke tests that exercise the security features:
+#   smoke-autonomy.sh   L0 agents see and call only read-only tools; a level
+#                       above L0 needs passing eval evidence
 #   smoke-model-dlp.sh  DLP inside the model Pod (fail closed, loopback-only
 #                       model, redaction through the Service)
 #   smoke-skill-dlp.sh  DLP on MCP tool calls + a remote MCP server behind
@@ -43,6 +45,8 @@ jobs:
         run: bash scripts/smoke-model-dlp.sh
       - name: skill DLP + remote MCP smoke
         run: bash scripts/smoke-skill-dlp.sh
+      - name: earned autonomy (L0 tool guard) smoke
+        run: bash scripts/smoke-autonomy.sh
       - name: operator logs (on failure)
         if: failure()
         run: kubectl -n bairav-system logs deploy/bairav-operator --all-containers --tail=200 || true

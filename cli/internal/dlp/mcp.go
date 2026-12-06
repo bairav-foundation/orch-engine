@@ -43,9 +43,10 @@ const MCPBlockedCode = -32001
 
 // MCPProxy inspects MCP (JSON-RPC over HTTP / SSE) traffic.
 type MCPProxy struct {
-	p     *Proxy
-	opt   MCPOptions
-	tools *toolGuard // nil when tool pinning is off
+	p        *Proxy
+	opt      MCPOptions
+	tools    *toolGuard     // nil when tool pinning is off
+	readOnly *readOnlyGuard // non-nil for an autonomy L0 agent
 }
 
 // MCPOptions are the MCP-only settings.
@@ -65,6 +66,11 @@ type MCPOptions struct {
 	ToolPinOff bool
 	// SkillName is used in the "bairav skill approve <name>" hint.
 	SkillName string
+	// ReadOnlyTools enforces autonomy L0: only tools the server marks
+	// read-only are listed or callable (see autonomy.go).
+	ReadOnlyTools bool
+	// AgentName is used in the autonomy hint.
+	AgentName string
 }
 
 // NewMCPProxy builds an MCP proxy. cfg.Upstream is the MCP server's base
@@ -85,6 +91,9 @@ func NewMCPProxy(cfg Config, opt MCPOptions) (*MCPProxy, error) {
 	m := &MCPProxy{p: p, opt: opt}
 	if !opt.ToolPinOff {
 		m.tools = newToolGuard(opt.ToolPin, opt.SkillName)
+	}
+	if opt.ReadOnlyTools {
+		m.readOnly = newReadOnlyGuard(opt.AgentName)
 	}
 	return m, nil
 }
@@ -152,6 +161,18 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(mcpErrorReply(msg, MCPToolsChangedCode, m.tools.hint(problems)))
 			entry.Event, entry.ToolProblems = "mcp_tools_blocked", problems
+			entry.LatencyMS = time.Since(started).Milliseconds()
+			p.writeAudit(entry)
+			return
+		}
+	}
+
+	if hasBody && m.readOnly != nil {
+		if problems := m.readOnly.callProblems(msg); len(problems) > 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(mcpErrorReply(msg, MCPAutonomyCode, m.readOnly.hint(problems)))
+			entry.Event, entry.ToolProblems, entry.Action = "mcp_autonomy_blocked", problems, ActionBlock
 			entry.LatencyMS = time.Since(started).Milliseconds()
 			p.writeAudit(entry)
 			return
@@ -247,8 +268,11 @@ func (m *MCPProxy) forward(w http.ResponseWriter, r *http.Request, body []byte, 
 	entry.UpstreamCode = resp.StatusCode
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 
+	// Replies are read when DLP inspects them, or a guard (tool pinning, the
+	// L0 read-only filter) must see every tools/list: whatever DLP's direction.
+	reads := p.direction.inspectsResponse() || m.tools != nil || m.readOnly != nil
 	switch {
-	case (p.direction.inspectsResponse() || m.tools != nil) && strings.Contains(ct, "text/event-stream"):
+	case reads && strings.Contains(ct, "text/event-stream"):
 		// The request is logged now; each SSE event with hits gets its own
 		// entry as it passes (a GET stream can stay open for hours).
 		if audit {
@@ -257,7 +281,7 @@ func (m *MCPProxy) forward(w http.ResponseWriter, r *http.Request, body []byte, 
 		}
 		m.forwardSSE(w, r, resp)
 		return
-	case (p.direction.inspectsResponse() || m.tools != nil) && strings.Contains(ct, "json"):
+	case reads && strings.Contains(ct, "json"):
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		if err != nil || len(raw) > maxResponseBytes {
 			// Can't inspect it, so don't pass it on.
@@ -292,7 +316,7 @@ func (m *MCPProxy) forward(w http.ResponseWriter, r *http.Request, body []byte, 
 // tools/list result is logged with its fingerprints, and one with problems
 // is replaced by a JSON-RPC error. Anything else passes unchanged.
 func (m *MCPProxy) guardReply(r *http.Request, raw []byte) []byte {
-	if m.tools == nil {
+	if m.tools == nil && m.readOnly == nil {
 		return raw
 	}
 	var v interface{}
@@ -309,19 +333,29 @@ func (m *MCPProxy) guardReply(r *http.Request, raw []byte) []byte {
 		if !ok {
 			continue
 		}
-		repl, prints, problems := m.tools.guardMessage(o)
-		if prints == nil && problems == nil {
-			continue
+		if m.tools != nil {
+			repl, prints, problems := m.tools.guardMessage(o)
+			if prints != nil || problems != nil {
+				e := AuditEntry{Timestamp: time.Now().UTC(), Method: r.Method, Path: r.URL.Path,
+					Action: m.p.cfg.Action, Event: "mcp_tools", Tools: prints}
+				if len(problems) > 0 {
+					e.Event, e.ToolProblems = "mcp_tools_blocked", problems
+				}
+				m.p.writeAudit(e)
+			}
+			if repl != nil {
+				msgs[i] = repl
+				changed = true
+				continue // the whole list was refused: nothing to filter
+			}
 		}
-		e := AuditEntry{Timestamp: time.Now().UTC(), Method: r.Method, Path: r.URL.Path,
-			Action: m.p.cfg.Action, Event: "mcp_tools", Tools: prints}
-		if len(problems) > 0 {
-			e.Event, e.ToolProblems = "mcp_tools_blocked", problems
-		}
-		m.p.writeAudit(e)
-		if repl != nil {
-			msgs[i] = repl
-			changed = true
+		if m.readOnly != nil {
+			if repl, hidden := m.readOnly.filter(o); repl != nil {
+				m.p.writeAudit(AuditEntry{Timestamp: time.Now().UTC(), Method: r.Method, Path: r.URL.Path,
+					Action: m.p.cfg.Action, Event: "mcp_autonomy_hidden", ToolProblems: hidden})
+				msgs[i] = repl
+				changed = true
+			}
 		}
 	}
 	if !changed {

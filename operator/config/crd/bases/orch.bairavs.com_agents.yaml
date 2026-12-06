@@ -29,6 +29,16 @@ spec:
         - name: Image
           type: string
           jsonPath: .spec.image
+        - name: Autonomy
+          type: string
+          jsonPath: .status.autonomy
+        - name: Risk
+          type: string
+          jsonPath: .spec.riskTier
+        - name: Owner
+          type: string
+          priority: 1
+          jsonPath: .spec.owner
         - name: Endpoint
           type: string
           jsonPath: .status.endpoint
@@ -119,6 +129,25 @@ spec:
                       minimum: 1
                       maximum: 65535
                       default: 8000
+                owner:
+                  type: string
+                  description: Who answers for this agent (team, person or on-call alias).
+                goal:
+                  type: string
+                  description: What the agent is for, in a sentence.
+                riskTier:
+                  type: string
+                  enum: [low, medium, high]
+                  description: How bad a mistake can be. low = internal and reversible, medium = customer-facing or touches records, high = money, health, legal or irreversible.
+                autonomy:
+                  type: string
+                  enum: [L0, L1, L2, L3]
+                  description: |
+                    How far the agent may act on its own. L0 suggests only
+                    (read-only tools), L1 acts with approval, L2 acts and is
+                    reviewed after, L3 acts unattended within a budget.
+                    Levels above L0 need eval evidence (bairav agent
+                    promote); L0 is enforced. Empty = not managed.
                 egress:
                   type: object
                   description: Limits where this workload's Pods may connect to. Unset or mode open = no limit. Mode restricted = DNS, its own dependencies and allow only (enforced by a NetworkPolicy).
@@ -173,6 +202,9 @@ spec:
                   type: array
                   items:
                     type: string
+                autonomy:
+                  type: string
+                  description: The level the Agent runs at (L0 unless it has passing eval evidence for its declared level).
                 observedGeneration:
                   type: integer
                   format: int64

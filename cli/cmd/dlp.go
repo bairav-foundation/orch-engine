@@ -91,7 +91,7 @@ func init() {
 		"proxy an MCP server instead of a model: inspect tool arguments and tool results on any path, "+
 			"over JSON or SSE; --upstream is the MCP server's base URL, direction defaults to both (env BAIRAV_DLP_MODE=mcp)")
 	dlpServeCmd.Flags().String("attachments", "audit",
-		"images, PDFs, audio and files: audit (forward and record) | block (refuse with 403) | scan (read images with OCR, experimental) (env BAIRAV_DLP_ATTACHMENTS)")
+		"images, PDFs, audio and files: audit (forward and record) | block (refuse with 403) | scan (read images and PDFs, block on a hit) | redact (read them, black out hits in images) (env BAIRAV_DLP_ATTACHMENTS)")
 	dlpServeCmd.Flags().String("metrics-listen", "",
 		"serve Prometheus metrics (counts only, never data) on this address, e.g. :9464; empty = off (env BAIRAV_DLP_METRICS_LISTEN)")
 	dlpServeCmd.Flags().String("ocr-url", "http://127.0.0.1:8095",
@@ -324,10 +324,10 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 	attachmentsFlag, _ := cmd.Flags().GetString("attachments")
 	attachments, ok := dlp.ParseAttachmentMode(attachmentsFlag)
 	if !ok {
-		return fmt.Errorf("--attachments %q: use audit, block or scan", attachmentsFlag)
+		return fmt.Errorf("--attachments %q: use audit, block, scan or redact", attachmentsFlag)
 	}
 	var ocr dlp.OCR
-	if attachments == dlp.AttachmentsScan {
+	if attachments == dlp.AttachmentsScan || attachments == dlp.AttachmentsRedact {
 		u, _ := cmd.Flags().GetString("ocr-url")
 		ocr = dlp.NewHTTPOCR(u)
 	}
@@ -369,6 +369,18 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		}
 		opt.ToolPin = pin
 		opt.ToolPinOff = strings.EqualFold(strings.TrimSpace(os.Getenv("BAIRAV_MCP_TOOLS_PIN_MODE")), "off")
+		// Autonomy L0 (set by the operator on an Agent's tool sidecars):
+		// only tools marked read-only are listed or callable.
+		switch a := strings.ToUpper(strings.TrimSpace(os.Getenv("BAIRAV_MCP_AUTONOMY"))); a {
+		case "":
+		case "L0":
+			opt.ReadOnlyTools = true
+			opt.AgentName = os.Getenv("BAIRAV_AGENT_NAME")
+		case "L1", "L2", "L3":
+			// Recorded; approvals (L1/L2) and budgets (L3) come later.
+		default:
+			return fmt.Errorf("BAIRAV_MCP_AUTONOMY=%q: use L0, L1, L2 or L3", a)
+		}
 		opt.SkillName = strings.TrimSpace(os.Getenv("BAIRAV_SKILL_NAME"))
 		mp, perr := dlp.NewMCPProxy(cfg, opt)
 		if perr != nil {
@@ -443,9 +455,13 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(out, "  direction: %s\n", direction)
 	if !mcpMode {
 		switch attachments {
-		case dlp.AttachmentsScan:
+		case dlp.AttachmentsScan, dlp.AttachmentsRedact:
 			u, _ := cmd.Flags().GetString("ocr-url")
-			fmt.Fprintf(out, "  attachments: scan (images and PDFs read at %s; audio, other files and links blocked; experimental)\n", u)
+			what := "a hit blocks"
+			if attachments == dlp.AttachmentsRedact {
+				what = "hits in PNG/JPEG images are blacked out, in PDFs they block"
+			}
+			fmt.Fprintf(out, "  attachments: %s (images and PDFs read at %s; %s; audio, other files and links blocked; experimental)\n", attachments, u, what)
 		default:
 			fmt.Fprintf(out, "  attachments: %s (images, PDFs, audio: not read; --attachments scan reads images)\n", attachments)
 		}

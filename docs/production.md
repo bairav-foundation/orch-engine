@@ -12,12 +12,14 @@ What to set up before Orch Engine carries real traffic, what it already does for
 | ☐ | A CNI that enforces NetworkPolicy | Calico, Cilium, or k3s' default. Without it, the policies below are created but do nothing |
 | ☐ | DLP inside every shared Model | `bairav model deploy ... --dlp-ref <policy>`: the model then listens on localhost only, so no caller skips DLP |
 | ☐ | DLP and tool pinning on every Skill | `--dlp-ref` on image Skills (remote Skills always have the proxy), then `bairav skill approve <name>` |
-| ☐ | Screenshots and PDFs | If people paste images of customer data: `attachments: scan` on the DLPPolicy (reads images and PDFs, experimental) or `block` ([details](how-dlp-works.md#images-pdfs-and-audio)) |
+| ☐ | Screenshots and PDFs | If people paste images of customer data: `attachments: redact` on the DLPPolicy (reads images and PDFs, blacks out hits in images, experimental), `scan` (blocks on a hit) or `block` ([details](how-dlp-works.md#images-pdfs-and-audio)) |
 | ☐ | Pinned models | Default from v0.2.1: `model deploy` pins the commit and file SHA-256. Don't use `--no-pin` in production |
 | ☐ | Restricted egress for Agents and Skills | `--egress restricted` plus `--egress-allow` for what they really need |
 | ☐ | Cross-team access by grant only | `bairav grant`; review grants like you review IAM |
 | ☐ | Audit log shipped somewhere you keep | DLP containers write JSON lines to stdout: collect them with your log pipeline |
 | ☐ | Your own images run as non-root | See [Pod security](#pod-security) |
+| ☐ | Every Agent has an owner, a risk tier and `autonomy: L0` until promoted | [Agents](#agents-owner-goal-risk-autonomy), or start from a [blueprint](blueprints.md) |
+| ☐ | Your OWASP agentic risks reviewed | [OWASP mapping](owasp-agentic.md): what's covered, how to test it, what isn't |
 
 ## Operator
 
@@ -26,6 +28,46 @@ From v0.2.1 the operator runs **two replicas with leader election**: one reconci
 If the operator is down, nothing that's already running stops: Models, Skills and Agents are ordinary Deployments and Services. You just can't deploy or change anything until it's back.
 
 Sizing: each operator replica requests 100m CPU and 128 MiB and is limited to 256 MiB, which is plenty for hundreds of resources. Its metrics are on port 8081 (`/metrics`, Prometheus format) and health on 8082.
+
+## Agents: owner, goal, risk, autonomy
+
+Every Agent can say who answers for it, what it's for, how bad a mistake would be, and how far it may act on its own:
+
+```bash
+bairav agent deploy ghcr.io/acme/support-bot:1.4 --target k8s --model qwen --skill crm \
+  --owner support-platform --goal "answer order questions from the CRM" --risk medium --autonomy L0
+```
+
+| Autonomy | Meaning |
+|---|---|
+| `L0` (default) | suggests only: may call read-only tools |
+| `L1` | acts, with approval for each action |
+| `L2` | acts; every action is recorded for review after |
+| `L3` | acts unattended, within a budget |
+
+This is OWASP's "least agency": no more autonomy than the job needs.
+
+**Autonomy is earned.** From v0.3.0 a level above L0 only takes effect with eval evidence. `bairav agent promote` runs the agent's suites (the built-in security suite unless you name others), every case k times, and raises the level only if every case passed every time:
+
+```bash
+bairav agent promote support-bot --to L1               # k=3; L2 needs k=5, L3 k=10
+bairav agent promote support-bot --to L1 --dry-run     # evaluate, change nothing
+bairav agent promote support-bot --to L0               # demote, no evidence needed
+```
+
+The evidence (level, suites, k, score, time, a SHA-256 of the full report, the kube context that ran it) goes into the annotation `orch.bairavs.com/autonomy-evidence`. The operator reads it: a declared level without passing evidence for that level (or higher) is **held at L0**. `kubectl get agents` shows the effective level in the AUTONOMY column, and the `AutonomyEnforced` condition says why.
+
+**L0 is enforced.** For an Agent at L0 the operator puts a tool guard in front of each Skill (a sidecar on `127.0.0.1:9300`, `9301`, …; the agent's skill URLs point at it). The guard only lists and allows tools the MCP server marks read-only (`annotations.readOnlyHint: true`). Other tools are hidden from `tools/list`, and calling one anyway returns JSON-RPC error `-32003` naming the tool and how to promote. Both are in the audit log (`mcp_autonomy_hidden`, `mcp_autonomy_blocked`) and in `bairav_dlp_tool_calls_blocked_total{reason="autonomy"}`.
+
+Limits, said plainly:
+
+- An Agent with no `autonomy` set isn't managed: nothing is enforced, so existing agents keep working. Set `--autonomy L0` to opt in.
+- L1 to L3 are recorded and need evidence, but approvals (L1), review logs (L2) and budgets (L3) aren't enforced yet; that comes next. Above L0 the agent calls tools as before.
+- `readOnlyHint` is the MCP server's own claim: review it when you approve a Skill. The guard is sticky, so a tool it has once seen without the mark stays blocked even if the server re-labels it later (until the agent's Pod restarts).
+- Anyone who can edit the Agent can write the evidence annotation. Limit `update` on `agents.orch.bairavs.com` with RBAC, and check the `by` and `report` fields in review.
+- The guard sits on the agent's path to the Skill. With restricted egress the agent can still reach the Skill's Pod directly; per-agent identity on Skills is planned.
+
+The quickest way to get all of this right at once is a [blueprint](blueprints.md).
 
 ## DLP metrics
 
@@ -105,6 +147,7 @@ Said plainly, so you can plan around it:
 - One replica per Model, no autoscaling.
 - No `securityContext` override for your own agent and skill containers.
 - DLP detects structured identifiers (IDs, card numbers, keys, emails), not names or addresses.
-- DLP reads images and PDFs only with `attachments: scan` (experimental, blocks rather than redacts); audio and other files aren't read.
+- DLP reads images and PDFs only with `attachments: scan` or `redact` (experimental); redaction blacks out hits in PNG and JPEG images, other formats with a hit are blocked. Audio and other files aren't read.
+- Autonomy: only L0 is enforced; approvals, review logs and budgets for L1 to L3 are planned.
 - vLLM support is experimental and not tested in CI (no GPU runner).
 - No Helm chart yet: `install.yaml` is plain manifests.

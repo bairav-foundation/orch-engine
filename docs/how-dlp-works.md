@@ -76,6 +76,7 @@ The detectors read text. A screenshot, a scanned ID card or a PDF statement carr
 |---|---|
 | `audit` (default) | Forwarded. Recorded as `"uninspected"`, and the response carries `X-Bairav-DLP-Uninspected: image` |
 | `block` | Refused with `403` (`dlp_attachment_blocked`); nothing reaches the model |
+| `redact` (experimental) | Read like `scan`, but a hit in a PNG or JPEG image is **blacked out** (a black box over each matched word) and the image goes on, with `X-Bairav-DLP-Redacted: image`. A hit in a PDF, or in an image it can't re-encode (WebP, GIF), still blocks |
 | `scan` (experimental) | Images and PDFs are read (OCR for images and scanned pages, the text layer for text PDFs) and checked like text. A hit is refused with `403` (`dlp_image_blocked`, naming the labels); a clean one is forwarded with `X-Bairav-DLP-Scanned: image` (or `pdf`). Anything it can't read is refused: audio, other files, links, and an image or PDF it fails on |
 
 Set it on a DLPPolicy (`spec.attachments`), on a cloud Model (`spec.cloud.dlpAttachments`), or with `bairav dlp serve --attachments`. If your team pastes screenshots of customer data, use `scan`, or `block` if you'd rather nothing pass.
@@ -99,7 +100,7 @@ How well it works, measured on a [test set](../cli/internal/dlp/testdata/ocr/) o
 What it can't do yet, said plainly:
 
 - **Real photos are harder than screenshots.** A phone photo of a physical card (glare, angle, embossed digits) will miss more often. The test set is screenshots; we'll add photos.
-- **It blocks, it doesn't redact.** A hit refuses the whole request. Blacking out the matched text inside the image or PDF is planned for v0.3.0.
+- **Redacting inside images (`attachments: redact`)**: on the test set, every one of the 59 images where OCR found the data came out clean when the redacted image was read again, and 51 of them kept the rest of their text readable (the black box sometimes covers a neighbouring word). PDFs aren't redacted, they block. Rule actions still apply: a `block` rule blocks, an `audit_only` rule only logs.
 - **Latency.** Added before the model sees the request. Measured: about 0.1 s for a typical cropped screenshot; a full 1080p screen of dense text takes about 2 s on 4 cores and 4.5 s on one.
 - **Languages.** English by default. The image takes extra Tesseract languages (`--build-arg LANGS="eng hin tam"`, then `BAIRAV_OCR_LANGS=eng+hin+tam`).
 - **Audio, other files (Word, Excel) and links** are refused in scan mode.

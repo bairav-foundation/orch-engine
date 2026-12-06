@@ -49,6 +49,7 @@ type Metrics struct {
 	requests    map[string]uint64    // by outcome: pass, redact, block, audit_only
 	hits        map[[2]string]uint64 // by side (request/response/attachment) and label
 	attachments map[[2]string]uint64 // by kind and outcome: scanned, uninspected, blocked
+	toolBlocks  map[string]uint64    // MCP tool calls refused, by reason: autonomy, tool_pin
 	ocrFailures uint64
 	auditFails  uint64
 	latency     histogram
@@ -57,7 +58,7 @@ type Metrics struct {
 
 // record counts one audit entry.
 func (m *Metrics) record(e AuditEntry) {
-	if m == nil || e.Event != "" { // MCP tool-list records aren't requests
+	if m == nil {
 		return
 	}
 	m.mu.Lock()
@@ -66,6 +67,18 @@ func (m *Metrics) record(e AuditEntry) {
 		m.requests = map[string]uint64{}
 		m.hits = map[[2]string]uint64{}
 		m.attachments = map[[2]string]uint64{}
+		m.toolBlocks = map[string]uint64{}
+	}
+	switch e.Event {
+	case "":
+	case "mcp_autonomy_blocked":
+		m.toolBlocks["autonomy"]++
+		return
+	case "mcp_tools_blocked":
+		m.toolBlocks["tool_pin"]++
+		return
+	default: // tool-list records aren't requests
+		return
 	}
 	outcome := string(e.Action)
 	if e.HitCount == 0 && e.ResponseHits == 0 && len(e.ImageLabels) == 0 && e.Action != ActionBlock {
@@ -151,6 +164,12 @@ func (m *Metrics) Write(w io.Writer) error {
 	b.WriteString("# TYPE bairav_dlp_attachments_total counter\n")
 	for _, k := range sortedPairs(m.attachments) {
 		fmt.Fprintf(&b, "bairav_dlp_attachments_total{kind=%q,outcome=%q} %d\n", k[0], k[1], m.attachments[k])
+	}
+
+	b.WriteString("# HELP bairav_dlp_tool_calls_blocked_total MCP tool calls refused, by reason (autonomy: not allowed at the agent's level; tool_pin: tool changed or not approved).\n")
+	b.WriteString("# TYPE bairav_dlp_tool_calls_blocked_total counter\n")
+	for _, k := range sortedKeys(m.toolBlocks) {
+		fmt.Fprintf(&b, "bairav_dlp_tool_calls_blocked_total{reason=%q} %d\n", k, m.toolBlocks[k])
 	}
 
 	b.WriteString("# HELP bairav_dlp_ocr_failures_total Images or PDFs the OCR server couldn't read (each one was blocked).\n")

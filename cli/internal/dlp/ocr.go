@@ -58,6 +58,7 @@ func NewHTTPOCR(baseURL string) *HTTPOCR {
 
 type ocrReply struct {
 	Text  string `json:"text"`
+	Words []Word `json:"words,omitempty"`
 	Error string `json:"error,omitempty"`
 }
 
@@ -176,6 +177,18 @@ func (s *OCRServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), ocrTimeout)
 	defer cancel()
+	if r.URL.Query().Get("words") == "1" {
+		prepared, scale := prepareForOCRScaled(body)
+		out, err := s.Run(ctx, prepared, "stdin", "stdout", "-l", s.Langs, "--psm", "3", "tsv")
+		if err != nil {
+			writeOCRError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+		words := parseTSV(out, scale)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ocrReply{Text: wordsText(words), Words: words})
+		return
+	}
 	// --psm 3: fully automatic page segmentation, the right default for
 	// screenshots and photos of documents.
 	out, err := s.Run(ctx, prepareForOCR(body), "stdin", "stdout", "-l", s.Langs, "--psm", "3")
@@ -196,14 +209,21 @@ func (s *OCRServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //
 // Formats Go can't decode (WebP, TIFF) go to Tesseract unchanged.
 func prepareForOCR(data []byte) []byte {
+	out, _ := prepareForOCRScaled(data)
+	return out
+}
+
+// prepareForOCRScaled is prepareForOCR, also returning how much the image
+// was scaled up (1 or 2), so word positions can be mapped back.
+func prepareForOCRScaled(data []byte) ([]byte, int) {
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return data
+		return data, 1
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	if w*h == 0 || w*h > maxOCRPixels {
-		return data
+		return data, 1
 	}
 	var sum, n uint64
 	for y := b.Min.Y; y < b.Max.Y; y += 4 {
@@ -218,7 +238,7 @@ func prepareForOCR(data []byte) []byte {
 		scale = 2
 	}
 	if !invert && scale == 1 {
-		return data
+		return data, 1
 	}
 	out := image.NewGray(image.Rect(0, 0, w*scale, h*scale))
 	for y := 0; y < h*scale; y++ {
@@ -232,9 +252,9 @@ func prepareForOCR(data []byte) []byte {
 	}
 	var buf bytes.Buffer
 	if png.Encode(&buf, out) != nil {
-		return data
+		return data, 1
 	}
-	return buf.Bytes()
+	return buf.Bytes(), scale
 }
 
 // validLangs accepts "eng", "eng+hin": letters, underscores and pluses only.

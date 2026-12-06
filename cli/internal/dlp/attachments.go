@@ -38,7 +38,15 @@ const (
 	// OCR fails on) is blocked: scan never lets an unread attachment pass.
 	// Experimental.
 	AttachmentsScan AttachmentMode = "scan"
+
+	// AttachmentsRedact reads attachments like scan, but blacks out the
+	// matched words in PNG and JPEG images and sends the rest on. Hits in a
+	// PDF (or an image it can't re-encode) still block. Experimental.
+	AttachmentsRedact AttachmentMode = "redact"
 )
+
+// reads reports whether the mode reads attachments (scan or redact).
+func (m AttachmentMode) reads() bool { return m == AttachmentsScan || m == AttachmentsRedact }
 
 // ParseAttachmentMode validates a mode string; empty means audit.
 func ParseAttachmentMode(s string) (AttachmentMode, bool) {
@@ -49,6 +57,8 @@ func ParseAttachmentMode(s string) (AttachmentMode, bool) {
 		return AttachmentsBlock, true
 	case AttachmentsScan:
 		return AttachmentsScan, true
+	case AttachmentsRedact:
+		return AttachmentsRedact, true
 	}
 	return "", false
 }
@@ -59,6 +69,9 @@ const UninspectedHeader = "X-Bairav-DLP-Uninspected"
 // ScannedHeader names the attachment kinds the DLP read with OCR and found
 // nothing in.
 const ScannedHeader = "X-Bairav-DLP-Scanned"
+
+// RedactedHeader names the attachment kinds the DLP blacked parts out of.
+const RedactedHeader = "X-Bairav-DLP-Redacted"
 
 // Attachment kinds, as they appear in the audit log and the header.
 const (
@@ -74,6 +87,9 @@ type attachment struct {
 	MIME string // "image/png", ... ("" if the request doesn't say)
 	Data []byte // decoded inline data; nil for links, file ids or undecodable data
 	URL  string // an http(s) link instead of inline data
+	// Raw is the exact JSON string that carried the data (a data: URI or
+	// bare base64), so a redacted image can replace it in the body.
+	Raw string
 }
 
 // attachmentKinds returns the sorted, unique kinds of attachment found
@@ -249,11 +265,13 @@ func fromDataURI(s, kind string) attachment {
 	if kind == "" {
 		kind = kindFromMIME(mt)
 	}
-	return fromBase64(payload, mt, kind)
+	a := fromBase64(payload, mt, kind)
+	a.Raw = s
+	return a
 }
 
 func fromBase64(data, mt, kind string) attachment {
-	a := attachment{Kind: kind, MIME: strings.ToLower(mt)}
+	a := attachment{Kind: kind, MIME: strings.ToLower(mt), Raw: data}
 	if b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(data)); err == nil && len(b) > 0 {
 		a.Data = b
 	} else if b, err := base64.RawStdEncoding.DecodeString(strings.TrimSpace(data)); err == nil && len(b) > 0 {

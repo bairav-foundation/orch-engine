@@ -10,6 +10,7 @@ Commands use `bairav` from the installer (`curl -fsSL https://bairavs.com/instal
 | [`quickstart-model-upgrade.md`](quickstart-model-upgrade.md) | upgrade and roll back a model |
 | [`quickstart-cloud-models.md`](quickstart-cloud-models.md) | OpenAI, Anthropic and OpenAI-compatible providers behind the DLP gateway |
 | [`quickstart-skill.md`](quickstart-skill.md) | run an MCP server as a Skill, with DLP on tool calls; remote MCP servers |
+| [`blueprints.md`](blueprints.md) | a whole agent setup (models, tools, DLP, egress, evals, autonomy) from one file, checked before deploy |
 | [`quickstart-agent.md`](quickstart-agent.md) | Model + Skill + Agent as one graph |
 | [`quickstart-docker-graph.md`](quickstart-docker-graph.md) | the same graph on Docker only |
 | [`quickstart-k8s.md`](quickstart-k8s.md) | local Kubernetes with k3d |
@@ -21,7 +22,8 @@ Commands use `bairav` from the installer (`curl -fsSL https://bairavs.com/instal
 | [`quickstart-eval.md`](quickstart-eval.md) | check a model's answers with a YAML suite, compare two models, gate upgrades |
 | [`quickstart-cross-namespace.md`](quickstart-cross-namespace.md) | sharing models across teams with grants |
 | [`quickstart-dashboard.md`](quickstart-dashboard.md) | the local dashboard |
-| [`production.md`](production.md) | running in production: checklist, HA, egress, MCP tool pinning, Pod security, support |
+| [`production.md`](production.md) | running in production: checklist, HA, earned autonomy, egress, MCP tool pinning, Pod security, support |
+| [`owasp-agentic.md`](owasp-agentic.md) | the OWASP Top 10 for Agentic Applications, risk by risk: what's covered, how to test it, what isn't |
 | [`verify-release.md`](verify-release.md) | check signatures, checksums, SBOMs and provenance |
 
 ## For contributors

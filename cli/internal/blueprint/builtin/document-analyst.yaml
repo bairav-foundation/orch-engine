@@ -1,0 +1,43 @@
+apiVersion: blueprints.bairavs.com/v0
+kind: Blueprint
+name: document-analyst
+description: Reads statements, contracts and screenshots people upload, and summarises them. High risk, so uploads are read and redacted, PDFs with sensitive data are blocked, and the agent has no tools and no internet.
+parameters:
+  - name: image
+    description: your agent's container image (serves POST /v1/chat/completions and GET /health)
+    required: true
+  - name: model
+    description: Hugging Face GGUF repo for the agent's model
+    default: Qwen/Qwen2.5-1.5B-Instruct-GGUF
+  - name: owner
+    description: team or person who answers for this agent
+    default: finance-ops
+  - name: namespace
+    description: namespace to deploy into
+    default: default
+spec:
+  namespace: {{ .namespace }}
+  agent:
+    name: document-analyst
+    image: {{ .image }}
+    owner: {{ .owner }}
+    goal: Summarise uploaded documents and screenshots for internal staff without passing on account numbers, IDs, cards or keys.
+    riskTier: high
+    autonomy: L0
+    egress:
+      mode: restricted
+  models:
+    - name: analyst-model
+      repo: {{ .model }}
+  dlp:
+    packs: [global-safe, india, uk]
+    defaultAction: redact
+    direction: both
+    attachments: redact
+    customRules:
+      - label: IBAN
+        regex: '\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){3,7}(?:[ ]?[A-Z0-9]{1,3})?\b'
+        action: redact
+  evals:
+    suites: [builtin:security, builtin:privacy, builtin:dlp]
+    consistency: 5

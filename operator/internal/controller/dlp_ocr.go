@@ -47,8 +47,12 @@ func ocrContainer() corev1.Container {
 const dlpMetricsBasePort = int32(9464)
 
 func dlpMetricsPort(proxyPort int32) int32 {
-	if proxyPort >= dlpSidecarBasePort && proxyPort < dlpSidecarBasePort+100 {
+	switch {
+	case proxyPort >= dlpSidecarBasePort && proxyPort < dlpSidecarBasePort+100:
 		return dlpMetricsBasePort + (proxyPort - dlpSidecarBasePort)
+	case proxyPort >= toolGuardBasePort && proxyPort < toolGuardBasePort+100:
+		// an L0 agent's tool guards: 9564, 9565, ... ("metrics-100", ...)
+		return dlpMetricsBasePort + 100 + (proxyPort - toolGuardBasePort)
 	}
 	return dlpMetricsBasePort
 }

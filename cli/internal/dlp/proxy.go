@@ -225,6 +225,9 @@ type AuditEntry struct {
 	// the image is never recorded.
 	Scanned     []string `json:"scanned,omitempty"`
 	ImageLabels []string `json:"image_labels,omitempty"`
+	// Redacted lists the kinds of attachment that had words blacked out
+	// (attachments: redact).
+	Redacted []string `json:"redacted,omitempty"`
 }
 
 // Proxy is the HTTP handler that intercepts OpenAI-compatible model
@@ -271,7 +274,7 @@ func NewProxy(cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("dlp: attachments must be audit or block (got %q)", cfg.Attachments)
 	}
 	cfg.Attachments = mode
-	if mode == AttachmentsScan && cfg.OCR == nil {
+	if mode.reads() && cfg.OCR == nil {
 		return nil, fmt.Errorf("dlp: attachments: scan needs an OCR server (--ocr-url or BAIRAV_DLP_OCR_URL)")
 	}
 	return &Proxy{
@@ -372,11 +375,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	uninspected := kindsOf(atts)
 	var (
-		scanned, imageLabels []string
-		imgHits              []Hit
+		scanned, imageLabels, redactedKinds []string
+		imgHits                             []Hit
+		redactFail                          string
 	)
-	if len(atts) > 0 && p.cfg.Attachments == AttachmentsScan {
+	switch {
+	case len(atts) > 0 && p.cfg.Attachments == AttachmentsScan:
 		imgHits, uninspected, scanned = p.scanAttachments(r.Context(), atts)
+	case len(atts) > 0 && p.cfg.Attachments == AttachmentsRedact:
+		var res redactResult
+		res, rewritten = p.redactAttachments(r.Context(), atts, rewritten)
+		imgHits, uninspected, scanned, redactedKinds, redactFail = res.hits, res.unread, res.scanned, res.redacted, res.fail
+	}
+	if len(imgHits) > 0 {
 		imageLabels = Labels(imgHits)
 		hits = append(hits, imgHits...)
 	}
@@ -398,11 +409,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Uninspected:  uninspected,
 		Scanned:      scanned,
 		ImageLabels:  imageLabels,
+		Redacted:     redactedKinds,
+	}
+
+	// attachments: redact couldn't black out a hit (a PDF, a format it
+	// can't re-encode, a match it can't place): block rather than pass it.
+	if redactFail != "" {
+		writeJSONError(w, http.StatusForbidden, "dlp_image_blocked",
+			"Request blocked by BAIRAVS DLP — "+redactFail)
+		entry.Action = ActionBlock
+		entry.LatencyMS = time.Since(started).Milliseconds()
+		p.writeAudit(entry)
+		return
 	}
 
 	// attachments: scan. Text found in an image can't be redacted inside
 	// the picture yet, so any hit that would redact or block blocks.
-	if len(imgHits) > 0 && imageHitsBlock(imgHits, p.cfg.Action) {
+	if p.cfg.Attachments == AttachmentsScan && len(imgHits) > 0 && imageHitsBlock(imgHits, p.cfg.Action) {
 		writeJSONError(w, http.StatusForbidden, "dlp_image_blocked",
 			fmt.Sprintf("Request blocked by BAIRAVS DLP — an attachment (%s) contains: %s", strings.Join(scanned, ", "), strings.Join(imageLabels, ", ")))
 		entry.Action = ActionBlock
@@ -414,7 +437,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// An attachment the detectors can't read: refused under
 	// attachments: block and scan, otherwise forwarded and flagged.
 	if len(uninspected) > 0 {
-		if p.cfg.Attachments == AttachmentsScan {
+		if p.cfg.Attachments.reads() {
 			writeJSONError(w, http.StatusForbidden, "dlp_attachment_blocked",
 				fmt.Sprintf("Request blocked by BAIRAVS DLP — it contains %s, which the DLP can't read (attachments: scan reads images and PDFs sent inline; audio, other files and links are blocked)",
 					strings.Join(uninspected, ", ")))
@@ -436,6 +459,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(scanned) > 0 {
 		w.Header().Set(ScannedHeader, strings.Join(scanned, ","))
+	}
+	if len(redactedKinds) > 0 {
+		w.Header().Set(RedactedHeader, strings.Join(redactedKinds, ","))
 	}
 
 	// Two outcomes: block short-circuits with 403; every other overall

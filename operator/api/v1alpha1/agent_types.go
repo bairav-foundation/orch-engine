@@ -143,7 +143,55 @@ type AgentSpec struct {
 	// DNS, its own dependencies and spec.egress.allow only.
 	// +optional
 	Egress *EgressSpec `json:"egress,omitempty"`
+
+	// Owner is who answers for this agent: a team, person or on-call
+	// alias. Shown in status and the evidence bundle.
+	// +optional
+	Owner string `json:"owner,omitempty"`
+
+	// Goal says, in a sentence, what the agent is for. Evals and reviews
+	// are judged against it.
+	// +optional
+	Goal string `json:"goal,omitempty"`
+
+	// RiskTier is how bad a mistake by this agent can be: low (internal,
+	// reversible), medium (customer-facing or touches records), high
+	// (money, health, legal or irreversible actions).
+	// +optional
+	// +kubebuilder:validation:Enum=low;medium;high
+	RiskTier AgentRiskTier `json:"riskTier,omitempty"`
+
+	// Autonomy is how far the agent may act on its own (OWASP's "least
+	// agency"): L0 suggests only (read-only tools), L1 acts with approval,
+	// L2 acts and every action is reviewed after, L3 acts unattended
+	// within a budget. A level above L0 needs eval evidence (see
+	// status.autonomy); L0 is enforced (read-only tools only). Empty means
+	// not managed: nothing is enforced.
+	// +optional
+	// +kubebuilder:validation:Enum=L0;L1;L2;L3
+	Autonomy AgentAutonomy `json:"autonomy,omitempty"`
 }
+
+// AgentRiskTier is how bad a mistake by an agent can be.
+type AgentRiskTier string
+
+// AgentRiskTier values.
+const (
+	AgentRiskLow    AgentRiskTier = "low"
+	AgentRiskMedium AgentRiskTier = "medium"
+	AgentRiskHigh   AgentRiskTier = "high"
+)
+
+// AgentAutonomy is how far an agent may act on its own.
+type AgentAutonomy string
+
+// AgentAutonomy values.
+const (
+	AutonomyL0 AgentAutonomy = "L0" // suggest: read-only tools only
+	AutonomyL1 AgentAutonomy = "L1" // act with approval
+	AutonomyL2 AgentAutonomy = "L2" // act, everything reviewed after
+	AutonomyL3 AgentAutonomy = "L3" // unattended within budget
+)
 
 // AgentStatus reports observed state.
 type AgentStatus struct {
@@ -179,6 +227,12 @@ type AgentStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// Autonomy is the level the Agent actually runs at: spec.autonomy when
+	// it carries passing eval evidence for it, otherwise L0. Empty when no
+	// level is declared (nothing enforced).
+	// +optional
+	Autonomy AgentAutonomy `json:"autonomy,omitempty"`
 }
 
 // +kubebuilder:object:root=true

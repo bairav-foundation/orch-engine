@@ -89,3 +89,16 @@ func TestDLPMetricsPorts(t *testing.T) {
 		t.Fatalf("ports: %+v", c.Ports)
 	}
 }
+
+func TestAttachmentsRedact_AlsoGetsOCR(t *testing.T) {
+	if !orchv1alpha1.DLPAttachmentsRedact.ReadsAttachments() || orchv1alpha1.DLPAttachmentsBlock.ReadsAttachments() {
+		t.Fatal("ReadsAttachments")
+	}
+	p := orchv1alpha1.DLPPolicy{Spec: orchv1alpha1.DLPPolicySpec{Packs: []string{"global-safe"}, Attachments: orchv1alpha1.DLPAttachmentsRedact}}
+	d := &appsv1.Deployment{}
+	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "serving"}}
+	withModelDLP(d, snapshotDLPPolicy(&p), 8080)
+	if n := len(d.Spec.Template.Spec.Containers); n != 3 {
+		t.Fatalf("redact needs the OCR container too: %d containers", n)
+	}
+}

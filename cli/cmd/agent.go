@@ -85,6 +85,10 @@ func init() {
 		"docker target: request | response | both (default both)")
 	agentDeployCmd.Flags().String("dlp-policy-file", "",
 		"docker target: YAML policy file with custom rules, mounted read-only")
+	agentDeployCmd.Flags().String("owner", "", "k8s target: who answers for this agent (team, person, on-call alias)")
+	agentDeployCmd.Flags().String("goal", "", "k8s target: what the agent is for, in a sentence")
+	agentDeployCmd.Flags().String("risk", "", "k8s target: risk tier: low | medium | high")
+	agentDeployCmd.Flags().String("autonomy", "", "k8s target: L0 (suggest, read-only tools) | L1 (act with approval) | L2 (act, reviewed after) | L3 (unattended within budget). L0 is enforced (read-only tools only); above L0 needs `bairav agent promote`. Unset = not managed")
 	agentDeployCmd.Flags().Int("port", 8000,
 		"port the agent's HTTP endpoint listens on inside the container")
 	agentDeployCmd.Flags().String("health-path", "/health",
@@ -219,6 +223,9 @@ func runAgentDeploy(cmd *cobra.Command, args []string) error {
 		desired.Spec.DLPRef = &orchv1alpha1.LocalObjectReference{Name: dlpPolicy}
 	}
 	desired.Spec.Egress = egressSpec
+	if err := applyAgentSpecFlags(cmd, &desired.Spec); err != nil {
+		return err
+	}
 
 	var existing orchv1alpha1.Agent
 	key := types.NamespacedName{Name: name, Namespace: namespace}
@@ -236,6 +243,7 @@ func runAgentDeploy(cmd *cobra.Command, args []string) error {
 			desired.Spec.Egress = existing.Spec.Egress // a redeploy doesn't silently reopen egress
 			fmt.Fprintln(out, "Egress:     keeping restricted (pass --egress open to remove)")
 		}
+		keepAgentSpecFields(cmd, &desired.Spec, existing.Spec) // a redeploy doesn't wipe owner, goal, risk or autonomy
 		existing.Spec = desired.Spec
 		if err := c.Update(ctx, &existing); err != nil {
 			return fmt.Errorf("update agent: %w", err)
@@ -566,4 +574,41 @@ func pollAgentUntilReady(ctx context.Context, c ctrlclient.Client, key types.Nam
 	fmt.Fprintln(errOut, "Timed out waiting for Ready.")
 	return fmt.Errorf("timed out waiting for Agent %s/%s to reach Ready",
 		key.Namespace, key.Name)
+}
+
+// applyAgentSpecFlags copies --owner, --goal, --risk and --autonomy into the spec.
+func applyAgentSpecFlags(cmd *cobra.Command, spec *orchv1alpha1.AgentSpec) error {
+	spec.Owner, _ = cmd.Flags().GetString("owner")
+	spec.Goal, _ = cmd.Flags().GetString("goal")
+	risk, _ := cmd.Flags().GetString("risk")
+	switch r := orchv1alpha1.AgentRiskTier(strings.ToLower(risk)); r {
+	case "", orchv1alpha1.AgentRiskLow, orchv1alpha1.AgentRiskMedium, orchv1alpha1.AgentRiskHigh:
+		spec.RiskTier = r
+	default:
+		return fmt.Errorf("--risk %q: use low, medium or high", risk)
+	}
+	auto, _ := cmd.Flags().GetString("autonomy")
+	switch a := orchv1alpha1.AgentAutonomy(strings.ToUpper(auto)); a {
+	case "", orchv1alpha1.AutonomyL0, orchv1alpha1.AutonomyL1, orchv1alpha1.AutonomyL2, orchv1alpha1.AutonomyL3:
+		spec.Autonomy = a
+	default:
+		return fmt.Errorf("--autonomy %q: use L0, L1, L2 or L3", auto)
+	}
+	return nil
+}
+
+// keepAgentSpecFields keeps the existing values for flags not given.
+func keepAgentSpecFields(cmd *cobra.Command, spec *orchv1alpha1.AgentSpec, old orchv1alpha1.AgentSpec) {
+	if !cmd.Flags().Changed("owner") {
+		spec.Owner = old.Owner
+	}
+	if !cmd.Flags().Changed("goal") {
+		spec.Goal = old.Goal
+	}
+	if !cmd.Flags().Changed("risk") {
+		spec.RiskTier = old.RiskTier
+	}
+	if !cmd.Flags().Changed("autonomy") {
+		spec.Autonomy = old.Autonomy
+	}
 }
