@@ -23,7 +23,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
 # ---------- 2. Runtime ----------
 # Debian's Tesseract 5 with the English model. Other languages: build with
 # --build-arg LANGS="eng hin tam" and set BAIRAV_OCR_LANGS=eng+hin+tam.
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG VERSION=v0.0.0-dev
 ARG LANGS="eng"
 LABEL org.opencontainers.image.version="${VERSION}"
