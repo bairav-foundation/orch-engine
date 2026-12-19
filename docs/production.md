@@ -69,6 +69,22 @@ Limits, said plainly:
 
 The quickest way to get all of this right at once is a [blueprint](blueprints.md).
 
+**Review an agent** with `bairav agent report NAME -n NAMESPACE`. One page shows:
+
+- who owns the agent and what it's for;
+- its declared and effective autonomy, and the evidence behind it;
+- what guards each model and tool, and whether they're pinned;
+- its egress and its upload handling;
+- a list of checks, each tagged with the [OWASP agentic risk](owasp-agentic.md) it covers, and coverage per risk, including the ones nothing checks.
+
+Gaps are things to fix before the agent carries real data; warnings are worth a look.
+
+```bash
+bairav agent report support-desk -n support                       # terminal
+bairav agent report support-desk -n support --format markdown     # paste into a PR or ticket
+bairav agent report support-desk -n support --strict              # exit 1 on a gap: a CI or release gate
+```
+
 ## DLP metrics
 
 Every DLP container serves Prometheus metrics on its own port (`9464`, named `metrics`; an Agent's per-Model sidecars use `9464`, `9465`, … named `metrics-1`, `metrics-2`, …), separate from the port callers use, so callers never see them. They're counts only, never data: label values are detector names, actions and attachment kinds.

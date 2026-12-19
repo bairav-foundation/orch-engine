@@ -318,5 +318,6 @@ func runBlueprintDeploy(cmd *cobra.Command, args []string) error {
 	} else if len(bp.Spec.Evals.Suites) > 0 {
 		fmt.Fprintf(tw, "  test it:\tbairav agent promote %s -n %s --to L1 --dry-run\n", ag.Name, bp.Spec.Namespace)
 	}
+	fmt.Fprintf(tw, "  review it:\tbairav agent report %s -n %s\n", ag.Name, bp.Spec.Namespace)
 	return tw.Flush()
 }

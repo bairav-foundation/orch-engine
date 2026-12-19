@@ -8,6 +8,8 @@
 #   3. declaring L1 without eval evidence is held at L0
 #   4. failing evidence is held at L0; passing evidence lifts the level and
 #      removes the guard
+#   5. `bairav agent report` shows the level and evidence, and --strict
+#      fails on the unproxied Skill
 #
 # Run from the repo root with a `make dev` cluster up:
 #   bash scripts/smoke-autonomy.sh
@@ -143,5 +145,19 @@ done
 [[ "$P" == *dlp-tools-echo* ]] && fail "guard still present at L1"
 echo "condition: $(condition)"
 echo "✓ L1 with evidence, guard removed"
+
+step "6. agent report reads it all back"
+REPORT=$(bin/bairav agent report bot -n $NS)
+echo "$REPORT"
+grep -q "autonomy  L1" <<<"$REPORT" || fail "report should show the effective level L1"
+grep -q "evidence  L1: pass^3 100%" <<<"$REPORT" || fail "report should show the evidence"
+grep -q "skill-dlp" <<<"$REPORT" || fail "report should check the skill's MCP proxy"
+# The echo Skill has no DLP policy, so --strict must fail on that gap.
+if bin/bairav agent report bot -n $NS --strict >/dev/null 2>&1; then
+  fail "--strict should exit non-zero: the skill has no MCP proxy"
+fi
+bin/bairav agent report bot -n $NS --format json | python3 -c 'import json,sys; r=json.load(sys.stdin); assert any(c["id"]=="skill-dlp" and c["status"]=="gap" for c in r["checks"]), r["checks"]' \
+  || fail "json report should carry the skill-dlp gap"
+echo "✓ report, --strict and json"
 
 printf '\n\033[1;32mautonomy smoke: all checks passed\033[0m\n'

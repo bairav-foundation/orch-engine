@@ -24,6 +24,7 @@ Its core principle is **least agency**: give an agent no more autonomy than its 
 - **Before deploy:** a [blueprint](blueprints.md) is checked against secure-by-default rules, each tagged with the ASI risk it guards against. A medium- or high-risk agent can't deploy without DLP and restricted egress.
 - **At deploy:** the operator pins models, gives Pods no API token, puts DLP in front of models and tools, and puts the L0 tool guard in front of every Skill.
 - **To move up:** `bairav agent promote` runs the security suite (and any others) k times per case. Only pass^k = 100% is recorded as evidence, with a SHA-256 of the report.
+- **To review:** `bairav agent report NAME` checks one agent's actual setup against these rows and shows coverage per risk (`--format markdown` for a PR, `--strict` as a gate).
 - **While running:** audit logs (decisions, never the data) and Prometheus metrics: `bairav_dlp_hits_total`, `bairav_dlp_tool_calls_blocked_total{reason}`.
 
 ## What to add yourself

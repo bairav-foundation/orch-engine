@@ -10,7 +10,7 @@
 #   docker build -t bairav/dlp-ocr:laptop -f images/dlp-ocr/Dockerfile .
 
 # ---------- 1. Builder ----------
-FROM golang:1.27@sha256:f20d83a83e18dbd2a4714b8ffd4b30b287b6243962dd75608e86abcc63ba4efc AS builder
+FROM golang:1.27@sha256:6d027efad34ec364b07fab03a7e27202f8be911509c6145fd7c35cdc5f251f3c AS builder
 WORKDIR /workspace
 COPY go.work go.work.sum ./
 COPY cli/ cli/

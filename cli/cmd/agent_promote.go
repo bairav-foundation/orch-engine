@@ -79,7 +79,7 @@ on its Service port; or pass --endpoint to evaluate through another URL.`,
 func init() {
 	f := agentPromoteCmd.Flags()
 	f.String("to", "", "target level: L0, L1, L2 or L3 (required)")
-	f.String("namespace", "default", "namespace of the Agent")
+	f.StringP("namespace", "n", "default", "namespace of the Agent")
 	f.StringSlice("suite", []string{"builtin:security"}, "eval suites to pass (builtin:NAME or a file); repeatable")
 	f.Int("consistency", 0, "runs per case (k); default by level: L1 3, L2 5, L3 10")
 	f.String("endpoint", "", "OpenAI-compatible base URL to evaluate (default: the Agent's Service through the API server)")

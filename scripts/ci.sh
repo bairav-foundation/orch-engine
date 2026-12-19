@@ -147,6 +147,26 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -n "${COVERAGE}" ]]; then
 fi
 
 # ----------------------------------------------------------------------
+# 5b. govulncheck (optional — warn if missing). CI runs it as its own job;
+# here it catches a new Go advisory before the push does.
+# ----------------------------------------------------------------------
+step "govulncheck — known vulnerabilities we actually call"
+VULNCHECK=$(command -v govulncheck 2>/dev/null || true)
+[[ -z "${VULNCHECK}" && -x "$(go env GOPATH)/bin/govulncheck" ]] && VULNCHECK="$(go env GOPATH)/bin/govulncheck"
+if [[ -z "${VULNCHECK}" ]]; then
+  warn "govulncheck not installed — skipping (go install golang.org/x/vuln/cmd/govulncheck@v1.9.0)"
+else
+  for mod in "${MODULES[@]}"; do
+    [[ -f "${mod}/go.mod" ]] || { skip "${mod} (no go.mod yet)"; continue; }
+    if in_module "${mod}" "${VULNCHECK}" ./... >/tmp/govulncheck-"${mod//\//-}".txt 2>&1; then
+      ok "${mod}"
+    else
+      fail "${mod} — see /tmp/govulncheck-${mod//\//-}.txt (bump the module named there, or Go itself)"
+    fi
+  done
+fi
+
+# ----------------------------------------------------------------------
 # 6. go build (binary compiles end-to-end)
 # ----------------------------------------------------------------------
 step "go build — binaries compile"
