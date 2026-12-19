@@ -1,7 +1,7 @@
 # Regenerates cli/internal/dashboard/assets/demo.json (the scripted dashboard demo).
 # Usage: python3 scripts/gen-dashboard-demo.py
 import json, copy
-V="v0.2.0"; CTX="demo-cluster"
+V="v0.3.0"; CTX="demo-cluster"
 def model(ns,name,repo,phase="Ready"):
     return {"target":"k8s","namespace":ns,"name":name,"source":repo,"phase":phase,
             "endpoint":f"http://{name}.{ns}.svc.cluster.local:8080/v1" if phase=="Ready" else ""}

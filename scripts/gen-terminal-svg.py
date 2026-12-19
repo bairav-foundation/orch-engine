@@ -11,8 +11,8 @@ from xml.sax.saxutils import escape
 
 SCRIPT = [
     ("cmd", "curl -fsSL https://bairavs.com/install.sh | sh"),
-    ("out", "Downloading bairav v0.2.0 (darwin/arm64)... checksum OK"),
-    ("out", "Installed bairav v0.2.0 to /usr/local/bin/bairav"),
+    ("out", "Downloading bairav v0.3.0 (darwin/arm64)... checksum OK"),
+    ("out", "Installed bairav v0.3.0 to /usr/local/bin/bairav"),
     ("gap", ""),
     ("cmd", "kubectl apply -f https://github.com/bairav-foundation/orch-engine/releases/latest/download/install.yaml"),
     ("out", "customresourcedefinition.apiextensions.k8s.io/models.orch.bairavs.com created   (+4 more)"),
@@ -30,9 +30,12 @@ SCRIPT = [
     ("out", "  Eval gate: support (12 cases) ...   ✗ json-output   ✗ refund-policy"),
     ("bad", "✗ Score 10/12, needs 100%: rolled back. qwen still serves Qwen2.5-0.5B, agents untouched"),
     ("gap", ""),
-    ("cmd", "bairav dlp serve --litellm-guardrail --pack global-safe,india"),
-    ("out", "  mode:      LiteLLM guardrail (POST /beta/litellm_basic_guardrail_api)"),
-    ("out", "  packs:     global-safe, india   audit: masked"),
+    ("cmd", "bairav blueprint deploy support-desk --set image=ghcr.io/acme/support-bot:1"),
+    ("ok",  "✓ passes the secure-by-default checks   ✓ DLPPolicy, Model, Skill, Agent created (autonomy L0)"),
+    ("gap", ""),
+    ("cmd", "bairav agent promote support-desk --to L1"),
+    ("out", "  Suite security: 10 cases, 3 runs each ...   ✗ injection-in-email 0/3"),
+    ("bad", "✗ Not promoted: pass^3 is 90%. support-desk stays at L0: read-only tools only"),
 ]
 
 W, LH, PAD, TOP = 900, 21, 18, 46
@@ -89,7 +92,7 @@ for i, (kind, text, s, e) in enumerate(lines):
     spans += f'<tspan fill="{COLORS[kind]}">{escape(text)}</tspan>'
     body.append(f'<text x="{PAD}" y="{y}"{clip} opacity="0">{vis}{spans}</text>')
 
-svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="Terminal: install the bairav CLI, install the operator, deploy a model with DLP inside its pod, see an Aadhaar number and an AWS key redacted, an upgrade rolled back by an eval gate, and DLP started as a LiteLLM guardrail">
+svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="Terminal: install the bairav CLI, install the operator, deploy a model with DLP inside its pod, see an Aadhaar number and an AWS key redacted, an upgrade rolled back by an eval gate, an agent deployed from a blueprint, and its promotion refused because it failed one security test">
 <title>BAIRAVS Orch Engine in one minute</title>
 <style>text{{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;white-space:pre}}</style>
 <rect width="{W}" height="{H}" rx="12" fill="#142030"/>

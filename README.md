@@ -9,7 +9,7 @@
 **Run models, MCP tools and agents on Kubernetes or your laptop, with data-loss protection built in.**
 
 <p align="center">
-  <img src="docs/images/terminal.svg" alt="Terminal: install bairav, install the operator, deploy a model with DLP inside its pod, an Aadhaar number and an AWS key come back redacted, an upgrade is rolled back by an eval gate, then DLP runs as a LiteLLM guardrail" width="100%">
+  <img src="docs/images/terminal.svg" alt="Terminal: install bairav, install the operator, deploy a model with DLP inside its pod, an Aadhaar number and an AWS key come back redacted, an upgrade is rolled back by an eval gate, an agent is deployed from a blueprint, and its promotion is refused because it failed one security test" width="100%">
 </p>
 
 <p align="center">
