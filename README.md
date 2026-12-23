@@ -113,7 +113,7 @@ Build from source instead (Go 1.22+): `make rebuild-all`, then use `bin/bairav`.
 | OWASP agentic risks: what's covered, how to test it | [docs/owasp-agentic.md](docs/owasp-agentic.md) |
 | Verify signatures, SBOMs and provenance | [docs/verify-release.md](docs/verify-release.md) |
 
-Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). How this was built: [HISTORY.md](HISTORY.md).
+Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). What changed: [CHANGELOG.md](CHANGELOG.md). How this was built: [HISTORY.md](HISTORY.md).
 
 ## Status
 

@@ -95,4 +95,4 @@ CRDs stay at `v1alpha1` until three releases ship without breaking changes. The 
 ## Read next
 
 - [Coding standards](CODING_STANDARDS.md) for style rules
-- [the project history and changelog](../HISTORY.md)
+- [the changelog](../CHANGELOG.md) and [the project history](../HISTORY.md)

@@ -30,4 +30,5 @@ Commands use `bairav` from the installer (`curl -fsSL https://bairavs.com/instal
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): how the pieces fit. Start here.
 - [`CODING_STANDARDS.md`](CODING_STANDARDS.md): style rules, read before your first PR.
+- [`CHANGELOG.md`](../CHANGELOG.md): what changed in each release.
 - [`HISTORY.md`](../HISTORY.md): how the project was built.
