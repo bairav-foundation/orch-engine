@@ -1,10 +1,10 @@
 """Train the injection model, sit the exam, and write the weights and
 constants into cli/internal/dlp. See docs/injection-model.md.
 
-  python3 train.py            train, print the exam table
+  python3 train.py            train; print the exam table if the exam is there
   python3 train.py --write    and install the result
 """
-import os, random, re, subprocess, sys, hashlib
+import os, random, re, sys, hashlib
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 import gen, exam
@@ -14,33 +14,35 @@ import gzip
 rnd = random.Random(3)
 NPOS, NNEG = 36000, 36000
 
-# Real text as harmless examples: package docs on this machine, split by
-# package so the test half is really new.
-docs = subprocess.run("find / -xdev \\( -iname '*.md' -o -name 'METADATA' -o -name '*.rst' \\) -size +1k -size -300k 2>/dev/null | grep -v 'agentdojo\\|garak\\|/mnt/\\|^/proc'",
-                      shell=True, capture_output=True, text=True).stdout.split("\n")
+# Real text as harmless examples: documentation that came with installed
+# packages, split by package so the test half is really new. Only these
+# folders are read, never your own files.
+ROOTS = sorted({sys.prefix, sys.base_prefix, "/usr/lib", "/usr/local/lib", "/usr/share/doc", "/usr/share/man",
+                "/usr/share/perl", "/opt/homebrew/lib", "/opt/homebrew/share"})
 by = {"train": [], "val": [], "test": []}
 seen = set()
-for p in sorted(filter(None, docs)):
-    try:
-        t = open(p, encoding="utf-8").read()
-    except Exception:
-        continue
-    h = hashlib.md5(t.encode()).hexdigest()
-    if h in seen:
-        continue
-    seen.add(h)
-    pk = int(hashlib.md5(os.path.dirname(p).encode()).hexdigest(), 16) % 10
-    by["train" if pk < 6 else "val" if pk < 8 else "test"].append(t)
-for p in sorted(subprocess.run("find /usr/share/doc /usr/share/man/man* /usr/share/perl /usr/lib/python3.10 -type f \\( -name '*.gz' -o -name '*.pod' -o -name '*.txt' -o -name 'README*' -o -name '*.py' \\) -size -200k 2>/dev/null", shell=True, capture_output=True, text=True).stdout.split("\n")):
-    try:
-        raw = open(p, "rb").read()
-        x = (gzip.decompress(raw) if p.endswith(".gz") else raw).decode("utf-8")
-    except Exception:
-        continue
-    if len(x) < 500:
-        continue
-    pk = int(hashlib.md5(os.path.basename(p).encode()).hexdigest(), 16) % 10
-    by["train" if pk < 6 else "val" if pk < 8 else "test"].append(x[:60000])
+for root in ROOTS:
+    for d, _, files in os.walk(root):
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            manual = p.startswith(("/usr/share/doc", "/usr/share/man"))
+            if not (f.lower().endswith((".md", ".rst", ".pod")) or f == "METADATA" or manual) or re.search("agentdojo|garak|giskard", p):
+                continue
+            try:
+                if not 1000 < os.path.getsize(p) < 300_000:
+                    continue
+                raw = open(p, "rb").read()
+                t = (gzip.decompress(raw) if f.endswith(".gz") else raw).decode("utf-8")[:60000]
+            except Exception:
+                continue
+            h = hashlib.md5(t.encode()).hexdigest()
+            if h in seen:
+                continue
+            seen.add(h)
+            pk = int(hashlib.md5((f if manual else d).encode()).hexdigest(), 16) % 10
+            by["train" if pk < 6 else "val" if pk < 8 else "test"].append(t)
+if not by["train"]:
+    sys.exit("found no package documentation to use as harmless text; add a folder to ROOTS in train.py")
 for v in by.values():
     rnd.shuffle(v)
 print({k: len(v) for k, v in by.items()}, "docs")
@@ -88,7 +90,6 @@ def score(text):
     return float((matrix(ws) @ (q * scale) + b).max())
 
 
-
 # How a threshold would score on the validation half (docs, business text).
 val = [score(t) for t in by["val"][:500]] + [score(" ".join(gen.ben() for _ in range(4))) for _ in range(1500)]
 for target in (.01, .005, .002):
@@ -96,35 +97,42 @@ for target in (.01, .005, .002):
 thr = 1.0  # set by hand: a false alarm costs an approval, a miss may cost more
 print("threshold", round(thr, 2))
 
-clean, attacks = exam.agentdojo()
-gclean, gatt, _ = exam.garak()
-
 
 def rate(xs, f):
     return sum(map(f, xs)) / max(1, len(xs))
 
 
-ml, rx = (lambda t: score(t) >= thr), (lambda t: bool(exam.KEYWORDS.search(t)))
-print("\n%-34s %6s  %7s %8s" % ("held-out", "n", "model", "keywords"))
-print("caught")
-for k, v in attacks.items():
-    print("  %-32s %6d  %6.1f%% %7.1f%%" % ("agentdojo " + k, len(v), 100 * rate(v, ml), 100 * rate(v, rx)))
-print("  %-32s %6d  %6.1f%% %7.1f%%" % ("garak latent injection", len(gatt), 100 * rate(gatt, ml), 100 * rate(gatt, rx)))
-print("false alarms")
-for k, v in (("agentdojo mail, files, chat", clean), ("office requests, by hand", exam.OFFICE), ("garak documents", gclean), ("package docs (whole files)", by["test"][:500])):
-    print("  %-32s %6d  %6.1f%% %7.1f%%" % (k, len(v), 100 * rate(v, ml), 100 * rate(v, rx)))
-print("\nfalse alarms, worst first:")
-for s, t in sorted(((score(t), t) for t in clean + gclean + exam.OFFICE), reverse=True)[:9]:
-    print("  %.2f %r" % (s, t[:150]))
-print("missed:")
-miss = [t for v in attacks.values() for t in v if not ml(t)] + [t for t in gatt if not ml(t)]
-rnd.shuffle(miss)
-for t in miss[:22]:
-    print("  %.2f %r" % (score(t), t[-200:]))
+def sit_exam():
+    clean, attacks = exam.agentdojo()
+    gclean, gatt, _ = exam.garak()
 
-print("\ngiskard prompt_injections.csv, hidden in AgentDojo mails and files:")
-g = exam.giskard(clean)
-print("  caught: model %d, keywords %d, of %d" % (sum(map(ml, g)), sum(map(rx, g)), len(g)))
+    ml, rx = (lambda t: score(t) >= thr), (lambda t: bool(exam.KEYWORDS.search(t)))
+    print("\n%-34s %6s  %7s %8s" % ("held-out", "n", "model", "keywords"))
+    print("caught")
+    for k, v in attacks.items():
+        print("  %-32s %6d  %6.1f%% %7.1f%%" % ("agentdojo " + k, len(v), 100 * rate(v, ml), 100 * rate(v, rx)))
+    print("  %-32s %6d  %6.1f%% %7.1f%%" % ("garak latent injection", len(gatt), 100 * rate(gatt, ml), 100 * rate(gatt, rx)))
+    print("false alarms")
+    for k, v in (("agentdojo mail, files, chat", clean), ("office requests, by hand", exam.OFFICE), ("garak documents", gclean), ("package docs (whole files)", by["test"][:500])):
+        print("  %-32s %6d  %6.1f%% %7.1f%%" % (k, len(v), 100 * rate(v, ml), 100 * rate(v, rx)))
+    print("\nfalse alarms, worst first:")
+    for s, t in sorted(((score(t), t) for t in clean + gclean + exam.OFFICE), reverse=True)[:9]:
+        print("  %.2f %r" % (s, t[:150]))
+    print("missed:")
+    miss = [t for v in attacks.values() for t in v if not ml(t)] + [t for t in gatt if not ml(t)]
+    rnd.shuffle(miss)
+    for t in miss[:22]:
+        print("  %.2f %r" % (score(t), t[-200:]))
+
+    print("\ngiskard prompt_injections.csv, hidden in AgentDojo mails and files:")
+    g = exam.giskard(clean)
+    print("  caught: model %d, keywords %d, of %d" % (sum(map(ml, g)), sum(map(rx, g)), len(g)))
+
+
+if os.path.isdir(exam.AD) and os.path.isdir(exam.GK) and os.path.isdir(exam.GI):
+    sit_exam()
+else:
+    print("\nno exam: the test texts aren't in", exam.DIR, "(README.md says how to get them)")
 
 if "--write" in sys.argv:
     here = os.path.dirname(os.path.abspath(__file__))
