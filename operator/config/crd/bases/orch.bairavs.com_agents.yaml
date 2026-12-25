@@ -61,6 +61,9 @@ spec:
               type: object
               required:
                 - image
+              x-kubernetes-validations:
+                - rule: "!has(self.budget) || has(self.dlpRef)"
+                  message: budget is enforced by the DLP sidecars, so it needs dlpRef too
               properties:
                 image:
                   type: string
@@ -139,6 +142,72 @@ spec:
                   type: string
                   enum: [low, medium, high]
                   description: How bad a mistake can be. low = internal and reversible, medium = customer-facing or touches records, high = money, health, legal or irreversible.
+                tools:
+                  type: array
+                  maxItems: 50
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [skill]
+                  description: |
+                    Rules for single tools, on top of the autonomy level; they apply at
+                    every level and only take away. Names may use * ("delete_*"). deny
+                    wins over allow, and both win over approve. deny and approve can
+                    look at one argument: "refund(amount > 50)", "mail(to != *@acme.com)".
+                  items:
+                    type: object
+                    required: [skill]
+                    properties:
+                      skill:
+                        type: string
+                        minLength: 1
+                        description: Name of one of the agent's skillRefs.
+                      allow:
+                        description: When set, the only tools the agent sees and may call.
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: '^[^()]+$'
+                      approve:
+                        description: Every call waits for a person, whatever the level.
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: '^[^()]+(\([ ]*[A-Za-z0-9_.-]+[ ]*(>=|<=|!=|>|<|=)[^()]+\))?[ ]*$'
+                      deny:
+                        description: Never listed, always refused.
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: '^[^()]+(\([ ]*[A-Za-z0-9_.-]+[ ]*(>=|<=|!=|>|<|=)[^()]+\))?[ ]*$'
+                      outside:
+                        description: Tools whose results come from people you don't know, like mail or web pages. After a call to one, every tool call that isn't read-only waits for a person for 30 minutes.
+                        type: array
+                        maxItems: 100
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: '^[^()]+$'
+                onInjection:
+                  type: string
+                  enum: [log, ask]
+                  description: What to do when a tool result looks like orders to the agent (prompt injection), judged by a small built-in model. log = record it; ask = also make every tool call that isn't read-only wait for a person for 30 minutes, at any level and on any Skill.
+                maxRefusals:
+                  type: integer
+                  format: int32
+                  minimum: 0
+                  description: Cuts the agent off from a Skill after this many refused tool calls within 10 minutes, until its Pod is replaced (bairav agent suspend, then resume). 0 = never.
+                suspend:
+                  type: boolean
+                  description: Stops the agent. No Pod runs until it is false again. Set by `bairav agent suspend`.
                 autonomy:
                   type: string
                   enum: [L0, L1, L2, L3]
@@ -147,7 +216,49 @@ spec:
                     (read-only tools), L1 acts with approval, L2 acts and is
                     reviewed after, L3 acts unattended within a budget.
                     Levels above L0 need eval evidence (bairav agent
-                    promote); L0 is enforced. Empty = not managed.
+                    promote) for this image, these models and these
+                    Skills; without it the agent runs at L0. Empty = not
+                    managed.
+                approvals:
+                  type: object
+                  description: |
+                    Autonomy L1: every tool call that isn't read-only waits for a
+                    person. Without an approver secret nobody can approve, so those
+                    calls time out and are refused.
+                  properties:
+                    approverSecretRef:
+                      type: object
+                      description: The Secret key holding the approver token. Only the tool guard gets it, never the agent.
+                      required:
+                        - name
+                        - key
+                      properties:
+                        name:
+                          type: string
+                        key:
+                          type: string
+                    timeout:
+                      type: string
+                      pattern: '^([0-9]+(ms|s|m|h))+$'
+                      description: How long a call waits for a decision (default 2m). No decision means no.
+                    webhook:
+                      type: string
+                      description: POSTed a JSON event for every held call, so a chat bot can ask a person.
+                budget:
+                  type: object
+                  description: |
+                    Limits the agent's model calls, enforced by its DLP sidecars (needs
+                    dlpRef), per model it uses. Over budget, calls get HTTP 429.
+                  properties:
+                    requestsPerMinute:
+                      type: integer
+                      format: int32
+                      minimum: 0
+                    tokensPerDay:
+                      type: integer
+                      format: int64
+                      minimum: 0
+                      description: Tokens as the model reports them (estimated when it reports none), per UTC day.
                 egress:
                   type: object
                   description: Limits where this workload's Pods may connect to. Unset or mode open = no limit. Mode restricted = DNS, its own dependencies and allow only (enforced by a NetworkPolicy).
@@ -191,7 +302,7 @@ spec:
               properties:
                 phase:
                   type: string
-                  enum: [Pending, WaitingForDeps, Deploying, Ready, Failed]
+                  enum: [Pending, WaitingForDeps, Deploying, Ready, Failed, Suspended]
                 endpoint:
                   type: string
                 boundModels:

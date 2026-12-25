@@ -107,4 +107,25 @@ echo "$OUT" | tail -4
 [ "$(kubectl -n $NS get model $MODEL -o jsonpath='{.spec.dlpRef.name}')" = "mdlp-policy" ] || fail "dlpRef gone"
 echo "✓ dlpRef preserved"
 
+step "7. With an access token the model answers only callers that have it"
+kill "$PF" 2>/dev/null || true; wait "$PF" 2>/dev/null || true; PF=""
+TOKEN=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+kubectl -n $NS create secret generic mdlp-access --from-literal=token="$TOKEN" >/dev/null
+bin/bairav model deploy $REPO --target k8s --namespace $NS --name $MODEL --access-secret mdlp-access:token --wait=false >/dev/null || fail "deploy with --access-secret"
+kubectl -n $NS get model $MODEL -o jsonpath='{.spec.accessTokenSecretRef.name}' | grep -qx mdlp-access || fail "accessTokenSecretRef not set"
+POD=""
+for _ in $(seq 1 120); do
+  POD=$(kubectl -n $NS get pod -l orch.bairavs.com/model=$MODEL --field-selector=status.phase=Running \
+    -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.containers[?(@.name=="dlp")].env[?(@.name=="BAIRAV_MODEL_REQUIRE_TOKEN")].valueFrom.secretKeyRef.name}{"\n"}{end}' | awk '$2=="mdlp-access"{print $1; exit}')
+  [ -n "$POD" ] && break; sleep 5
+done
+[ -n "$POD" ] || fail "no Model Pod with the access token"
+kubectl -n $NS wait pod "$POD" --for=condition=Ready --timeout=600s >/dev/null || fail "$POD not Ready"
+kubectl -n $NS port-forward "pod/$POD" 18182:8080 >/dev/null 2>&1 &
+PF=$!; sleep 3
+ask() { curl -s -m 120 -o /dev/null -w '%{http_code}' http://127.0.0.1:18182/v1/chat/completions -H 'Content-Type: application/json' "$@" -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":4}'; }
+CODE=$(ask); [ "$CODE" = 401 ] || fail "without the token: want 401, got $CODE"
+CODE=$(ask -H "Authorization: Bearer $TOKEN"); [ "$CODE" = 200 ] || fail "with the token: want 200, got $CODE"
+echo "✓ 401 without the token, 200 with it"
+
 printf '\n\033[1;32mMODEL-SIDE DLP SMOKE PASSED\033[0m\n'

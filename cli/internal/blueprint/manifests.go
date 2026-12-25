@@ -78,7 +78,8 @@ func Manifests(bp *Blueprint, source string) []Object {
 		out = append(out, Object{"apiVersion": Group, "kind": "DLPPolicy", "metadata": meta(d.Name), "spec": spec})
 		dlpRef = map[string]interface{}{"name": d.Name}
 	}
-	var modelRefs, skillRefs []interface{}
+	var modelRefs, skillRefs, toolRules []interface{}
+	modelToken := false // a model needs an access token, which the agent's DLP sidecars hold
 	for _, m := range s.Models {
 		spec := map[string]interface{}{"repo": m.Repo}
 		if m.File != "" {
@@ -86,6 +87,10 @@ func Manifests(bp *Blueprint, source string) []Object {
 		}
 		if m.Revision != "" {
 			spec["revision"] = m.Revision
+		}
+		if m.AccessTokenSecret != "" {
+			spec["accessTokenSecretRef"] = secretRef(m.AccessTokenSecret).object()
+			modelToken = true
 		}
 		if dlpRef != nil {
 			spec["dlpRef"] = dlpRef
@@ -101,11 +106,25 @@ func Manifests(bp *Blueprint, source string) []Object {
 		} else {
 			spec["url"] = sk.URL
 		}
+		if sk.AccessTokenSecret != "" {
+			spec["accessTokenSecretRef"] = secretRef(sk.AccessTokenSecret).object()
+		}
 		if dlpRef != nil {
 			spec["dlpRef"] = dlpRef
 		}
 		out = append(out, Object{"apiVersion": Group, "kind": "Skill", "metadata": meta(sk.Name), "spec": spec})
 		skillRefs = append(skillRefs, map[string]interface{}{"name": sk.Name})
+		if r := sk.Tools; r != nil {
+			rule := map[string]interface{}{"skill": sk.Name}
+			for k, v := range map[string][]string{"allow": r.Allow, "approve": r.Approve, "deny": r.Deny, "outside": r.Outside} {
+				if len(v) > 0 {
+					rule[k] = toAny(v)
+				}
+			}
+			if len(rule) > 1 {
+				toolRules = append(toolRules, rule)
+			}
+		}
 	}
 	ag := s.Agent
 	spec := map[string]interface{}{
@@ -121,15 +140,52 @@ func Manifests(bp *Blueprint, source string) []Object {
 	if ag.Goal != "" {
 		spec["goal"] = ag.Goal
 	}
+	if ap := ag.Approvals; ap != nil {
+		a := map[string]interface{}{}
+		if ap.ApproverSecret != "" {
+			a["approverSecretRef"] = secretRef(ap.ApproverSecret).object()
+		}
+		if ap.Timeout != "" {
+			a["timeout"] = ap.Timeout
+		}
+		if ap.Webhook != "" {
+			a["webhook"] = ap.Webhook
+		}
+		spec["approvals"] = a
+	}
+	if b := ag.Budget; b != nil {
+		bm := map[string]interface{}{}
+		if b.RequestsPerMinute > 0 {
+			bm["requestsPerMinute"] = b.RequestsPerMinute
+		}
+		if b.TokensPerDay > 0 {
+			bm["tokensPerDay"] = b.TokensPerDay
+		}
+		spec["budget"] = bm
+	}
+	// Budgets are enforced by the agent's own DLP sidecars, and those are
+	// also what may hold a model's access token.
+	if (ag.Budget != nil || modelToken) && dlpRef != nil {
+		spec["dlpRef"] = dlpRef
+	}
+	if ag.OnInjection != "" {
+		spec["onInjection"] = ag.OnInjection
+	}
+	if ag.MaxRefusals > 0 {
+		spec["maxRefusals"] = ag.MaxRefusals
+	}
+	if len(toolRules) > 0 {
+		spec["tools"] = toolRules
+	}
 	if len(modelRefs) > 0 {
 		spec["modelRefs"] = modelRefs
 	}
 	if len(skillRefs) > 0 {
 		spec["skillRefs"] = skillRefs
 	}
-	// No dlpRef on the Agent: DLP already runs inside each Model's Pod
-	// (fail closed: the model only listens behind it) and on each Skill.
-	// An Agent-level sidecar would scan, and OCR, everything twice.
+	// No dlpRef on the Agent unless a budget or a model's access token needs
+	// its sidecars (set above): DLP already runs inside each Model's Pod (fail closed) and on
+	// each Skill, and an Agent-level sidecar would scan, and OCR, twice.
 	if eg := ag.Egress; eg != nil {
 		e := map[string]interface{}{"mode": eg.Mode}
 		if len(eg.Allow) > 0 {

@@ -23,3 +23,19 @@ func TestBalancedGGUF(t *testing.T) {
 		t.Fatalf("no Q4_K_M: want the smallest, got %v", p)
 	}
 }
+
+// Re-deploying a blueprint keeps the tools someone approved.
+func TestKeepApprovedTools(t *testing.T) {
+	obj := func(spec map[string]interface{}) map[string]interface{} { return map[string]interface{}{"spec": spec} }
+	pin := map[string]interface{}{"echo": "abc"}
+	next := obj(map[string]interface{}{"image": "x:2"})
+	keepApprovedTools(obj(map[string]interface{}{"image": "x:1", "toolsPin": pin}), next)
+	if got := next["spec"].(map[string]interface{})["toolsPin"]; got == nil {
+		t.Fatal("approved tools were dropped")
+	}
+	next = obj(map[string]interface{}{"image": "x:2"})
+	keepApprovedTools(obj(map[string]interface{}{"image": "x:1"}), next)
+	if _, ok := next["spec"].(map[string]interface{})["toolsPin"]; ok {
+		t.Fatal("no pin to keep")
+	}
+}

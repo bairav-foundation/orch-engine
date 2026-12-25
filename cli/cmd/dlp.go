@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -94,6 +95,10 @@ func init() {
 		"images, PDFs, audio and files: audit (forward and record) | block (refuse with 403) | scan (read images and PDFs, block on a hit) | redact (read them, black out hits in images) (env BAIRAV_DLP_ATTACHMENTS)")
 	dlpServeCmd.Flags().String("metrics-listen", "",
 		"serve Prometheus metrics (counts only, never data) on this address, e.g. :9464; empty = off (env BAIRAV_DLP_METRICS_LISTEN)")
+	dlpServeCmd.Flags().Int("budget-rpm", 0,
+		"budget: at most this many inference requests a minute, then HTTP 429; 0 = no limit (env BAIRAV_DLP_BUDGET_RPM)")
+	dlpServeCmd.Flags().Int64("budget-tokens-per-day", 0,
+		"budget: at most this many tokens a day (UTC), as the model reports in usage, then HTTP 429; 0 = no limit (env BAIRAV_DLP_BUDGET_TOKENS_PER_DAY)")
 	dlpServeCmd.Flags().String("ocr-url", "http://127.0.0.1:8095",
 		"attachments scan: the `bairav dlp ocr` server (env BAIRAV_DLP_OCR_URL)")
 	dlpServeCmd.Flags().String("upstream-health", "",
@@ -132,7 +137,7 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 	// env vars, this code translates them into effective flag values.
 	// Explicit CLI flags always win over env (Changed() reports whether
 	// the flag was set on the command line).
-	envDefaults := map[string]string{
+	envDefaults := map[string]string{ //nolint:gosec // names of environment variables, no secrets
 		"upstream":  "BAIRAV_DLP_UPSTREAM",
 		"listen":    "BAIRAV_DLP_LISTEN",
 		"action":    "BAIRAV_DLP_ACTION",
@@ -141,11 +146,13 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		"provider":  "BAIRAV_DLP_PROVIDER",
 		"model":     "BAIRAV_DLP_MODEL",
 		// BAIRAV_DLP_AUDIT_MATCHES=raw restores verbatim matches (SOC review).
-		"audit-matches":   "BAIRAV_DLP_AUDIT_MATCHES",
-		"upstream-health": "BAIRAV_DLP_UPSTREAM_HEALTH",
-		"attachments":     "BAIRAV_DLP_ATTACHMENTS",
-		"ocr-url":         "BAIRAV_DLP_OCR_URL",
-		"metrics-listen":  "BAIRAV_DLP_METRICS_LISTEN",
+		"audit-matches":         "BAIRAV_DLP_AUDIT_MATCHES",
+		"upstream-health":       "BAIRAV_DLP_UPSTREAM_HEALTH",
+		"attachments":           "BAIRAV_DLP_ATTACHMENTS",
+		"ocr-url":               "BAIRAV_DLP_OCR_URL",
+		"metrics-listen":        "BAIRAV_DLP_METRICS_LISTEN",
+		"budget-rpm":            "BAIRAV_DLP_BUDGET_RPM",
+		"budget-tokens-per-day": "BAIRAV_DLP_BUDGET_TOKENS_PER_DAY",
 	}
 	for flagName, envKey := range envDefaults {
 		if !cmd.Flags().Changed(flagName) {
@@ -332,7 +339,30 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		ocr = dlp.NewHTTPOCR(u)
 	}
 	metrics := &dlp.Metrics{}
+	var budget *dlp.Budget
+	rpm, _ := cmd.Flags().GetInt("budget-rpm")
+	tpd, _ := cmd.Flags().GetInt64("budget-tokens-per-day")
+	if rpm < 0 || tpd < 0 {
+		return fmt.Errorf("--budget-rpm and --budget-tokens-per-day can't be negative")
+	}
+	if rpm > 0 || tpd > 0 {
+		budget = &dlp.Budget{RequestsPerMinute: rpm, TokensPerDay: tpd}
+	}
+	// A Model's access token: its proxy requires it, an agent's DLP sidecar
+	// sends it.
+	requireToken, err := secretEnv("BAIRAV_MODEL_REQUIRE_TOKEN")
+	if err != nil {
+		return err
+	}
+	sendToken, err := secretEnv("BAIRAV_MODEL_SEND_TOKEN")
+	if err != nil {
+		return err
+	}
 	cfg := dlp.Config{
+		RequireToken:  requireToken,
+		SendToken:     sendToken,
+		AgentID:       os.Getenv("BAIRAV_AGENT_ID"),
+		Budget:        budget,
 		Metrics:       metrics,
 		Attachments:   attachments,
 		OCR:           ocr,
@@ -349,6 +379,7 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		Direction:     direction,
 	}
 	var handler http.Handler
+	var approvals *dlp.ApprovalQueue // autonomy L1 and L2, or rules that ask for approval
 	switch {
 	case guardrailMode:
 		handler = dlp.NewGuardrail(cfg)
@@ -369,19 +400,67 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		}
 		opt.ToolPin = pin
 		opt.ToolPinOff = strings.EqualFold(strings.TrimSpace(os.Getenv("BAIRAV_MCP_TOOLS_PIN_MODE")), "off")
-		// Autonomy L0 (set by the operator on an Agent's tool sidecars):
-		// only tools marked read-only are listed or callable.
-		switch a := strings.ToUpper(strings.TrimSpace(os.Getenv("BAIRAV_MCP_AUTONOMY"))); a {
+		opt.SkillName = strings.TrimSpace(os.Getenv("BAIRAV_SKILL_NAME"))
+		opt.AgentName = os.Getenv("BAIRAV_AGENT_NAME")
+		opt.AgentID = os.Getenv("BAIRAV_AGENT_ID")
+		// The Skill's access token: its proxy requires it, an agent's tool
+		// guard sends it.
+		if opt.RequireSkillToken, perr = secretEnv("BAIRAV_SKILL_REQUIRE_TOKEN"); perr != nil {
+			return perr
+		}
+		if opt.SendSkillToken, perr = secretEnv("BAIRAV_SKILL_SEND_TOKEN"); perr != nil {
+			return perr
+		}
+		// The autonomy level, set by the operator on an Agent's tool guards.
+		level, people := strings.ToUpper(strings.TrimSpace(os.Getenv("BAIRAV_MCP_AUTONOMY"))), false
+		switch level {
 		case "":
 		case "L0":
-			opt.ReadOnlyTools = true
-			opt.AgentName = os.Getenv("BAIRAV_AGENT_NAME")
-		case "L1", "L2", "L3":
-			// Recorded; approvals (L1/L2) and budgets (L3) come later.
+			opt.ReadOnlyTools = true // only tools marked read-only are listed or callable
+		case "L1", "L2":
+			// A tool call that isn't read-only waits for a person (L1), or
+			// goes ahead and is recorded for one to review (L2).
+			people = true
+		case "L3":
+			// Nothing to hold here: the budget is enforced on model calls.
 		default:
-			return fmt.Errorf("BAIRAV_MCP_AUTONOMY=%q: use L0, L1, L2 or L3", a)
+			return fmt.Errorf("BAIRAV_MCP_AUTONOMY=%q: use L0, L1, L2 or L3", level)
 		}
-		opt.SkillName = strings.TrimSpace(os.Getenv("BAIRAV_SKILL_NAME"))
+		if opt.Rules, perr = dlp.ParseToolRules(os.Getenv("BAIRAV_MCP_TOOL_RULES")); perr != nil {
+			return fmt.Errorf("BAIRAV_MCP_TOOL_RULES: %w", perr)
+		}
+		if v := strings.TrimSpace(os.Getenv("BAIRAV_MCP_MAX_REFUSALS")); v != "" {
+			if opt.MaxRefusals, perr = strconv.Atoi(v); perr != nil || opt.MaxRefusals < 0 {
+				return fmt.Errorf("BAIRAV_MCP_MAX_REFUSALS=%q: use a number, 0 = never", v)
+			}
+		}
+		// Going on alert: after suspicious text, or text from outside, the
+		// agent's actions wait for a person (see alert.go).
+		opt.OnInjection = strings.ToLower(strings.TrimSpace(os.Getenv("BAIRAV_MCP_ON_INJECTION")))
+		if v := strings.TrimSpace(os.Getenv("BAIRAV_MCP_ALERT_PEERS")); v != "" {
+			opt.AlertPeers = strings.Split(v, ",")
+		}
+		alerts := opt.OnInjection == dlp.InjectionAsk || len(opt.AlertPeers) > 0 || opt.Rules != nil && len(opt.Rules.Outside) > 0
+		if !people && (opt.Rules != nil && len(opt.Rules.Approve) > 0 || alerts && !opt.ReadOnlyTools) {
+			people, opt.RulesOnly = true, true // only what the rules name waits, or, on alert, every action
+		}
+		if people {
+			timeout := dlp.DefaultApprovalTimeout
+			if v := strings.TrimSpace(os.Getenv("BAIRAV_MCP_APPROVAL_TIMEOUT")); v != "" {
+				d, derr := time.ParseDuration(v)
+				if derr != nil || d <= 0 {
+					return fmt.Errorf("BAIRAV_MCP_APPROVAL_TIMEOUT=%q: use a duration like 2m", v)
+				}
+				timeout = d
+			}
+			tok := os.Getenv("BAIRAV_MCP_APPROVER_TOKEN")
+			if tok == "" {
+				fmt.Fprintln(os.Stderr, "bairav dlp: no BAIRAV_MCP_APPROVER_TOKEN: nobody can approve or review, so every call that waits for a person will expire")
+			}
+			opt.Approvals = dlp.NewApprovalQueue(dlp.ApprovalOptions{Timeout: timeout, ApproverToken: tok, ReviewOnly: level == "L2",
+				Webhook: strings.TrimSpace(os.Getenv("BAIRAV_MCP_APPROVAL_WEBHOOK"))})
+			approvals = opt.Approvals
+		}
 		mp, perr := dlp.NewMCPProxy(cfg, opt)
 		if perr != nil {
 			return perr
@@ -422,6 +501,21 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		}()
 		go func() { <-ctx.Done(); _ = msrv.Close() }()
 		fmt.Fprintf(out, "  metrics:   http://%s/metrics\n", ml)
+	}
+
+	// When calls can wait for a person: the approval API on its own port, on the Pod IP, so an
+	// approver reaches it through the API server's pod proxy (RBAC:
+	// pods/proxy) with the approver token. On the proxy's own port it's
+	// also served at /_bairav/approvals for in-Pod tools.
+	if al := strings.TrimSpace(os.Getenv("BAIRAV_MCP_APPROVALS_LISTEN")); al != "" && approvals != nil {
+		asrv := &http.Server{Addr: al, Handler: approvals, ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			if err := asrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				fmt.Fprintf(os.Stderr, "bairav dlp: approvals listener: %v\n", err)
+			}
+		}()
+		go func() { <-ctx.Done(); _ = asrv.Close() }()
+		fmt.Fprintf(out, "  approvals: http://%s/approvals (approver token required)\n", al)
 	}
 
 	go func() {
@@ -804,6 +898,16 @@ func checkPackVsPolicyCollision(packPolicy, filePolicy *dlp.Policy) error {
 		}
 	}
 	return nil
+}
+
+// secretEnv reads a token that switches a check on. Set but empty means a
+// Secret with an empty key: that's an error, not "no check".
+func secretEnv(name string) (string, error) {
+	v, set := os.LookupEnv(name)
+	if v = strings.TrimSpace(v); set && v == "" {
+		return "", fmt.Errorf("%s is set but empty: check the Secret it comes from", name)
+	}
+	return v, nil
 }
 
 // loadClientTokens reads accepted caller tokens from the environment.

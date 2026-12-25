@@ -155,7 +155,7 @@ Not detected yet:
 - emails written as "john dot doe at acme dot com"
 - international phone numbers outside the regional packs
 - content inside images/PDFs
-- prompt injection
+- prompt injection (that's a separate check, on what an agent's tools return: [the injection model](injection-model.md))
 
 ---
 

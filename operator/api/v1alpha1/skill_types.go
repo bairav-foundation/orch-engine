@@ -68,6 +68,16 @@ type SkillSpec struct {
 	// +optional
 	AuthSecretRef *corev1.SecretKeySelector `json:"authSecretRef,omitempty"`
 
+	// AccessTokenSecretRef closes the way around an agent's tool guard.
+	// When set, the Skill's proxy refuses calls without this token, and
+	// the operator gives it only to the guards of agents that reference
+	// the Skill, never to the agents themselves. Needs the MCP proxy: a
+	// URL Skill, or an image Skill with dlpRef. A Secret can't be mounted
+	// across namespaces, so an agent in another namespace needs a Secret
+	// with the same name, key and value in its own.
+	// +optional
+	AccessTokenSecretRef *corev1.SecretKeySelector `json:"accessTokenSecretRef,omitempty"`
+
 	// DLPRef enforces a DLPPolicy (same namespace) on this Skill's
 	// traffic: tool-call arguments on the way in, tool results on the way
 	// out. For an image Skill the proxy runs in the Skill's own Pod and a

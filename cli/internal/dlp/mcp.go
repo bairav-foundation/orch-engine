@@ -27,6 +27,7 @@ package dlp
 import (
 	"bufio"
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,8 +47,30 @@ type MCPProxy struct {
 	p        *Proxy
 	opt      MCPOptions
 	tools    *toolGuard     // nil when tool pinning is off
-	readOnly *readOnlyGuard // non-nil for an autonomy L0 agent
+	readOnly *readOnlyGuard // non-nil at autonomy L0 to L2, or when rules ask for approval
+	approve  *ApprovalQueue // non-nil at autonomy L1 and L2, or when rules ask for approval
+	trip     *tripwire      // nil unless MaxRefusals is set
+	alert    *alertState    // nil unless something can raise one (see alert.go)
 }
+
+// Headers between an agent's tool guard and a Skill's proxy. An agent can't
+// use them: a guard always replaces what the agent sent, and a Skill's
+// proxy never passes them on.
+const (
+	// SkillTokenHeader carries the Skill's access token. The guard has it;
+	// the agent doesn't, so it can't go around its guard.
+	SkillTokenHeader = "X-Bairav-Skill-Token" //nolint:gosec // a header name
+	// AgentHeader names the calling agent, "namespace/name".
+	AgentHeader = "X-Bairav-Agent"
+)
+
+// MCPCallerCode is the JSON-RPC error code for a call without the Skill's
+// access token.
+const MCPCallerCode = -32005
+
+// ApprovalsPath is where the approval API is served on an L1 tool guard.
+// It's under a prefix no MCP server uses, so it can't shadow a real route.
+const ApprovalsPath = "/_bairav/approvals"
 
 // MCPOptions are the MCP-only settings.
 type MCPOptions struct {
@@ -71,6 +94,34 @@ type MCPOptions struct {
 	ReadOnlyTools bool
 	// AgentName is used in the autonomy hint.
 	AgentName string
+	// Approvals enforces autonomy L1: read-only tools pass, every other
+	// tools/call waits for a person to approve it (see approvals.go). A
+	// ReviewOnly queue is autonomy L2: the calls go ahead and are recorded.
+	Approvals *ApprovalQueue
+	// RulesOnly makes Approvals hold only what Rules.Approve names, for an
+	// agent whose level holds nothing (L0, L3, or none).
+	RulesOnly bool
+	// Rules are the agent's per-tool rules (see toolrules.go).
+	Rules *ToolRules
+	// MaxRefusals cuts the agent off after this many refused calls in 10
+	// minutes (see tripwire.go). 0 = never.
+	MaxRefusals int
+	// OnInjection is what to do about a tool result the injection model
+	// finds suspicious: "" (don't look), InjectionLog or InjectionAsk.
+	OnInjection string
+	// AlertPeers are the base URLs of the agent's other tool guards, told
+	// when this one goes on alert.
+	AlertPeers []string
+	// AlertFor is how long an alert lasts. 0 = DefaultAlertFor.
+	AlertFor time.Duration
+	// RequireSkillToken is set on a Skill's own proxy: calls without this
+	// access token are refused.
+	RequireSkillToken string
+	// SendSkillToken is set on a tool guard: the access token it presents
+	// to the Skill's proxy, along with AgentID.
+	SendSkillToken string
+	// AgentID is "namespace/name" of the agent a tool guard serves.
+	AgentID string
 }
 
 // NewMCPProxy builds an MCP proxy. cfg.Upstream is the MCP server's base
@@ -88,12 +139,40 @@ func NewMCPProxy(cfg Config, opt MCPOptions) (*MCPProxy, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := opt.Rules.compile(); err != nil {
+		return nil, err
+	}
 	m := &MCPProxy{p: p, opt: opt}
 	if !opt.ToolPinOff {
 		m.tools = newToolGuard(opt.ToolPin, opt.SkillName)
 	}
-	if opt.ReadOnlyTools {
+	m.trip = newTripwire(opt.MaxRefusals)
+	switch opt.OnInjection {
+	case "", InjectionLog, InjectionAsk:
+	default:
+		return nil, fmt.Errorf("dlp: on injection %q: use %s or %s", opt.OnInjection, InjectionLog, InjectionAsk)
+	}
+	asks := opt.OnInjection == InjectionAsk || opt.Rules != nil && len(opt.Rules.Outside) > 0 || len(opt.AlertPeers) > 0
+	if asks && opt.Approvals == nil && !opt.ReadOnlyTools {
+		return nil, fmt.Errorf("dlp: going on alert means asking a person, which needs an approval queue")
+	}
+	if asks || opt.OnInjection != "" {
+		m.alert = newAlertState(opt.AlertFor, opt.AlertPeers)
+	}
+	if opt.ReadOnlyTools || opt.Approvals != nil {
 		m.readOnly = newReadOnlyGuard(opt.AgentName)
+		m.readOnly.observe = !opt.ReadOnlyTools
+	}
+	if opt.Approvals != nil {
+		m.approve = opt.Approvals
+		if m.alert != nil {
+			m.approve.alert = m.alert
+		}
+		m.approve.onChange = func(a Approval) {
+			p.writeAudit(AuditEntry{Timestamp: time.Now().UTC(), Method: "APPROVAL", Path: ApprovalsPath, Direction: p.direction,
+				Action: p.cfg.Action, Event: "mcp_approval",
+				Approval: &AuditApproval{ID: a.ID, Status: a.Status, Tools: a.Tools, By: a.By, Reason: a.Reason}})
+		}
 	}
 	return m, nil
 }
@@ -109,10 +188,37 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.serveHealth(w, r)
 		return
 	}
+	if m.approve != nil && (r.URL.Path == ApprovalsPath || strings.HasPrefix(r.URL.Path, ApprovalsPath+"/")) {
+		// The approver's API: its own token, never the proxy token.
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/approvals" + strings.TrimPrefix(r.URL.Path, ApprovalsPath)
+		m.approve.ServeHTTP(w, r2)
+		return
+	}
+	if m.alert != nil && r.URL.Path == AlertPath {
+		m.serveAlert(w, r)
+		return
+	}
 	if !p.authorized(r) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized",
 			"bairav: missing or invalid token (Authorization: Bearer <token>)")
 		return
+	}
+	agent := ""
+	if want := m.opt.RequireSkillToken; want != "" {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(SkillTokenHeader)), []byte(want)) != 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(mcpErrorReply(nil, MCPCallerCode,
+				"bairav: this Skill only takes calls through an agent's tool guard. Use the BAIRAV_SKILL_*_ENDPOINT the operator gave the agent."))
+			p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
+				Action: ActionBlock, Event: "mcp_caller_refused", LatencyMS: time.Since(started).Milliseconds()})
+			return
+		}
+		// Only a guard holds the token, so its word on who's calling counts.
+		if agent = r.Header.Get(AgentHeader); len(agent) > 256 {
+			agent = agent[:256]
+		}
 	}
 	if p.cfg.AuditRequired && p.auditFailures.Load() > 0 {
 		writeJSONError(w, http.StatusServiceUnavailable, "audit_unavailable",
@@ -137,7 +243,7 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = r.Body.Close()
 
-	entry := AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction, Action: p.cfg.Action}
+	entry := AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction, Action: p.cfg.Action, Agent: agent}
 	var msg interface{}
 	hasBody := len(bytes.TrimSpace(body)) > 0
 	if hasBody {
@@ -153,6 +259,18 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if k := disguisedKey(msg); k != "" {
+			writeJSONError(w, http.StatusBadRequest, "dlp_unparseable",
+				fmt.Sprintf("bairav DLP: %q is a JSON-RPC field in another spelling, and servers differ in how they read it; not forwarded", k))
+			return
+		}
+		entry.Calls = callNames(msg)
+		// Forward what was checked, not the original bytes: a duplicate
+		// "method" key or a second message after the first could read as
+		// harmless here and as a tool call to the server.
+		if out, err := marshalPlain(msg); err == nil {
+			body = out
+		}
 	}
 
 	if hasBody && m.tools != nil {
@@ -167,14 +285,22 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if hasBody && m.readOnly != nil {
+	if hasBody && m.trip.isStopped() {
+		m.refuse(w, msg, &entry, started, MCPStoppedCode, "mcp_agent_stopped", nil,
+			stoppedHint(m.opt.AgentName, m.opt.SkillName, m.opt.MaxRefusals))
+		return
+	}
+	if hasBody {
+		if problems := m.opt.Rules.callProblems(msg); len(problems) > 0 {
+			m.refuse(w, msg, &entry, started, MCPToolRuleCode, "mcp_rule_blocked", problems, toolRuleHint(m.opt.AgentName, problems))
+			m.countRefusal()
+			return
+		}
+	}
+	if hasBody && m.readOnly != nil && !m.readOnly.observe {
 		if problems := m.readOnly.callProblems(msg); len(problems) > 0 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(mcpErrorReply(msg, MCPAutonomyCode, m.readOnly.hint(problems)))
-			entry.Event, entry.ToolProblems, entry.Action = "mcp_autonomy_blocked", problems, ActionBlock
-			entry.LatencyMS = time.Since(started).Milliseconds()
-			p.writeAudit(entry)
+			m.refuse(w, msg, &entry, started, MCPAutonomyCode, "mcp_autonomy_blocked", problems, m.readOnly.hint(problems))
+			m.countRefusal()
 			return
 		}
 	}
@@ -184,7 +310,7 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		changed := false
 		msg = p.walk(msg, false, &hits, &changed)
 		if changed {
-			if out, err := json.Marshal(msg); err == nil {
+			if out, err := marshalPlain(msg); err == nil {
 				body = out
 			}
 		}
@@ -200,7 +326,108 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.writeAudit(entry)
 		return
 	}
+	if hasBody && m.approve != nil {
+		if tools, hold := m.needsPerson(msg); len(tools) > 0 {
+			exact, shown := heldArguments(msg, p.detectors)
+			c := HeldCall{Agent: m.opt.AgentName, Skill: m.opt.SkillName, Tools: tools, Exact: exact, Shown: shown}
+			if a, on := m.alert.active(); on {
+				c.Warning = a.String()
+			}
+			if !hold {
+				m.approve.Record(c) // L2: goes ahead, a person looks later
+			} else if a := m.approve.Request(r.Context(), c); a.Status != ApprovalApproved {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(mcpErrorReply(msg, MCPApprovalCode, approvalHint(a)))
+				// The decision has its own record; this one keeps what DLP found.
+				entry.Action = ActionBlock
+				entry.LatencyMS = time.Since(started).Milliseconds()
+				p.writeAudit(entry)
+				switch a.Status {
+				case ApprovalDenied, ApprovalRepeat, ApprovalOverflow: // nobody answering isn't the agent's doing
+					m.countRefusal()
+				}
+				return
+			}
+			// Other calls may have cut the agent off while this one waited.
+			if hold && m.trip.isStopped() {
+				m.refuse(w, msg, &entry, started, MCPStoppedCode, "mcp_agent_stopped", nil,
+					stoppedHint(m.opt.AgentName, m.opt.SkillName, m.opt.MaxRefusals))
+				return
+			}
+		}
+	}
+	if hasBody && m.alert != nil {
+		m.alert.called(msg)
+		if tool := m.opt.Rules.outside(msg); tool != "" {
+			m.goOnAlert(Alert{Why: alertOutside, Skill: m.opt.SkillName, Tool: tool}) // before the agent sees the result
+		}
+	}
 	m.forward(w, r, body, &entry, started, hasBody || len(hits) > 0)
+}
+
+// needsPerson returns the tools in a message a person has to see, and
+// whether the message must wait for them (or, at L2, only be recorded).
+func (m *MCPProxy) needsPerson(msg interface{}) (tools []string, hold bool) {
+	var asked []string
+	for _, c := range toolCalls(msg) {
+		if m.opt.Rules.asks(c) {
+			asked = append(asked, c.name)
+		}
+	}
+	_, alert := m.alert.active()
+	if m.opt.RulesOnly && !alert {
+		return asked, true
+	}
+	writes := m.readOnly.needsApproval(msg)
+	if m.approve.review && len(asked) == 0 && !alert {
+		return writes, false
+	}
+	// The whole message waits, so name everything in it worth a look.
+	seen := map[string]bool{}
+	for _, name := range append(asked, writes...) {
+		if !seen[name] {
+			seen[name] = true
+			tools = append(tools, name)
+		}
+	}
+	return tools, true
+}
+
+// refuse answers a message with a JSON-RPC error and audits it.
+func (m *MCPProxy) refuse(w http.ResponseWriter, msg interface{}, entry *AuditEntry, started time.Time, code int, event string, problems []string, hint string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(mcpErrorReply(msg, code, hint))
+	entry.Event, entry.ToolProblems, entry.Action = event, problems, ActionBlock
+	entry.LatencyMS = time.Since(started).Milliseconds()
+	m.p.writeAudit(*entry)
+}
+
+// countRefusal feeds the tripwire, and says so once when it trips.
+func (m *MCPProxy) countRefusal() {
+	if !m.trip.refused() {
+		return
+	}
+	m.p.writeAudit(AuditEntry{Timestamp: time.Now().UTC(), Method: "TRIPWIRE", Direction: m.p.direction,
+		Action: ActionBlock, Event: "mcp_agent_cut_off",
+		ToolProblems: []string{stoppedHint(m.opt.AgentName, m.opt.SkillName, m.opt.MaxRefusals)}})
+	if m.approve != nil {
+		m.approve.tell(map[string]interface{}{"event": "agent_cut_off", "agent": m.opt.AgentName, "skill": m.opt.SkillName,
+			"refusals": m.opt.MaxRefusals, "stop": "bairav agent suspend " + m.opt.AgentName})
+	}
+}
+
+// marshalPlain is json.Marshal without HTML escaping, so "<b>" in a tool
+// argument stays readable for the server and in its logs.
+func marshalPlain(v interface{}) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
 // mcpBlockReply builds the JSON-RPC error(s) for a blocked message: one per
@@ -247,6 +474,14 @@ func (m *MCPProxy) forward(w http.ResponseWriter, r *http.Request, body []byte, 
 	}
 	copyHeaders(req.Header, r.Header)
 	req.Header.Del("Accept-Encoding") // keep replies readable for inspection
+	// Ours, never the caller's, and never the MCP server's business.
+	req.Header.Del(SkillTokenHeader)
+	req.Header.Del(AgentHeader)
+	req.Header.Del(ApproverTokenHeader)
+	if m.opt.SendSkillToken != "" {
+		req.Header.Set(SkillTokenHeader, m.opt.SendSkillToken)
+		req.Header.Set(AgentHeader, m.opt.AgentID)
+	}
 	if len(m.opt.UpstreamHeaders) > 0 {
 		req.Header.Del("Authorization")
 		req.Header.Del("X-Api-Key")
@@ -270,7 +505,7 @@ func (m *MCPProxy) forward(w http.ResponseWriter, r *http.Request, body []byte, 
 
 	// Replies are read when DLP inspects them, or a guard (tool pinning, the
 	// L0 read-only filter) must see every tools/list: whatever DLP's direction.
-	reads := p.direction.inspectsResponse() || m.tools != nil || m.readOnly != nil
+	reads := p.direction.inspectsResponse() || m.tools != nil || m.readOnly != nil || m.opt.Rules != nil || m.opt.OnInjection != ""
 	switch {
 	case reads && strings.Contains(ct, "text/event-stream"):
 		// The request is logged now; each SSE event with hits gets its own
@@ -316,7 +551,7 @@ func (m *MCPProxy) forward(w http.ResponseWriter, r *http.Request, body []byte, 
 // tools/list result is logged with its fingerprints, and one with problems
 // is replaced by a JSON-RPC error. Anything else passes unchanged.
 func (m *MCPProxy) guardReply(r *http.Request, raw []byte) []byte {
-	if m.tools == nil && m.readOnly == nil {
+	if m.tools == nil && m.readOnly == nil && m.opt.Rules == nil && m.opt.OnInjection == "" {
 		return raw
 	}
 	var v interface{}
@@ -348,6 +583,13 @@ func (m *MCPProxy) guardReply(r *http.Request, raw []byte) []byte {
 				changed = true
 				continue // the whole list was refused: nothing to filter
 			}
+		}
+		m.checkReply(o)
+		if repl, hidden := m.opt.Rules.filter(o); repl != nil {
+			m.p.writeAudit(AuditEntry{Timestamp: time.Now().UTC(), Method: r.Method, Path: r.URL.Path,
+				Action: m.p.cfg.Action, Event: "mcp_rule_hidden", ToolProblems: hidden})
+			msgs[i], o = repl, repl
+			changed = true
 		}
 		if m.readOnly != nil {
 			if repl, hidden := m.readOnly.filter(o); repl != nil {

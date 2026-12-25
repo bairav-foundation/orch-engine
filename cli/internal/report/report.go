@@ -22,6 +22,7 @@ type Input struct {
 	Name      string `json:"name"`
 	Image     string `json:"image"`
 	Phase     string `json:"phase,omitempty"`
+	Suspended bool   `json:"suspended,omitempty"` // stopped with `bairav agent suspend`
 
 	Owner    string `json:"owner,omitempty"`
 	Goal     string `json:"goal,omitempty"`
@@ -38,11 +39,17 @@ type Input struct {
 	BlueprintSuites []string `json:"blueprintSuites,omitempty"`
 	BlueprintK      int      `json:"blueprintK,omitempty"`
 
-	AgentDLP string   `json:"agentDLP,omitempty"` // Agent-level dlpRef (sidecars per model)
-	Egress   *Egress  `json:"egress,omitempty"`
-	Models   []Model  `json:"models,omitempty"`
-	Skills   []Skill  `json:"skills,omitempty"`
-	Policies []Policy `json:"policies,omitempty"`
+	AgentDLP string `json:"agentDLP,omitempty"` // Agent-level dlpRef (sidecars per model)
+
+	ApproverSecret string   `json:"approverSecret,omitempty"` // spec.approvals.approverSecretRef name
+	BudgetRPM      int      `json:"budgetRequestsPerMinute,omitempty"`
+	BudgetTokens   int64    `json:"budgetTokensPerDay,omitempty"`
+	OnInjection    string   `json:"onInjection,omitempty"` // log | ask
+	MaxRefusals    int      `json:"maxRefusals,omitempty"`
+	Egress         *Egress  `json:"egress,omitempty"`
+	Models         []Model  `json:"models,omitempty"`
+	Skills         []Skill  `json:"skills,omitempty"`
+	Policies       []Policy `json:"policies,omitempty"`
 }
 
 // Evidence is the autonomy evidence `bairav agent promote` records.
@@ -55,6 +62,9 @@ type Evidence struct {
 	At       string   `json:"at"`
 	Report   string   `json:"report"`
 	By       string   `json:"by,omitempty"`
+	Image    string   `json:"image,omitempty"` // what was tested
+	Models   []string `json:"models,omitempty"`
+	Skills   []string `json:"skills,omitempty"`
 }
 
 // Egress is the agent's network limit.
@@ -74,6 +84,8 @@ type Model struct {
 	Revision string `json:"revision,omitempty"`
 	SHA256   string `json:"sha256,omitempty"`
 	DLP      string `json:"dlp,omitempty"` // dlpRef name
+	// AccessToken: only agents' DLP sidecars, or holders of the token, can call it.
+	AccessToken bool `json:"accessToken"`
 }
 
 // Local reports whether the model is served in the cluster.
@@ -88,6 +100,12 @@ type Skill struct {
 	URL         string `json:"url,omitempty"`
 	DLP         string `json:"dlp,omitempty"`
 	PinnedTools int    `json:"pinnedTools"` // tools approved with `bairav skill approve`
+	AccessToken bool   `json:"accessToken"` // only agents' tool guards can call it
+	// The agent's rules for single tools of this Skill (spec.tools).
+	AllowTools   []string `json:"allowTools,omitempty"`
+	ApproveTools []string `json:"approveTools,omitempty"`
+	DenyTools    []string `json:"denyTools,omitempty"`
+	OutsideTools []string `json:"outsideTools,omitempty"`
 }
 
 // Policy is a DLPPolicy one of the above references.
@@ -182,6 +200,10 @@ func Build(in Input, now time.Time) Report {
 		who += " -n " + in.Namespace
 	}
 
+	if in.Suspended {
+		add("suspended", Warn, "stopped with `bairav agent suspend`: nothing of it is running", "bairav agent resume "+who, "ASI10")
+	}
+
 	// Who answers for it.
 	if in.Owner != "" {
 		add("owner", OK, "owner: "+in.Owner, "", "ASI10")
@@ -215,7 +237,8 @@ func Build(in Input, now time.Time) Report {
 			// Only L0 limits which tools the agent can use.
 			add("autonomy", OK, msg+": read-only tools only (enforced)", "", "ASI02", "ASI10")
 		} else {
-			add("autonomy", OK, msg+" with eval evidence (approvals and budgets above L0 aren't enforced yet)", "", "ASI10")
+			means := map[string]string{"L1": "a person approves each tool call that isn't read-only", "L2": "it acts, and a person reviews after", "L3": "unattended"}[eff]
+			add("autonomy", OK, msg+" with eval evidence: "+means, "", "ASI10")
 		}
 	}
 	if rank, ok := autonomyRank[in.EffectiveAutonomy]; ok && rank >= 1 {
@@ -241,6 +264,88 @@ func Build(in Input, now time.Time) Report {
 	}
 	if in.EvidenceError != "" {
 		add("evidence-format", Warn, "the autonomy evidence annotation can't be read: "+in.EvidenceError, "bairav agent promote again")
+	}
+
+	// L1 and L2: someone must be able to approve, or review.
+	if in.EffectiveAutonomy == "L2" {
+		if in.ApproverSecret == "" {
+			add("approvers", Gap, "autonomy L2 with no approver Secret: nobody can review what the agent did",
+				"bairav agent deploy ... --approver-secret NAME:KEY", "ASI09", "ASI10")
+		} else {
+			add("approvers", OK, "tool calls that aren't read-only are recorded for review (approver token in Secret "+in.ApproverSecret+")", "", "ASI09")
+		}
+	}
+	if in.EffectiveAutonomy == "L1" {
+		if in.ApproverSecret == "" {
+			add("approvers", Gap, "autonomy L1 with no approver Secret: nobody can approve, so every write tool call times out",
+				"bairav agent deploy ... --approver-secret NAME:KEY", "ASI09", "ASI10")
+		} else {
+			add("approvers", OK, "write tool calls wait for a person (approver token in Secret "+in.ApproverSecret+")", "", "ASI02", "ASI09")
+		}
+	}
+	// Rules for single tools.
+	var rules []string
+	asks := false
+	for _, s := range in.Skills {
+		for _, r := range []struct {
+			what string
+			list []string
+		}{{"only ", s.AllowTools}, {"a person approves ", s.ApproveTools}, {"never ", s.DenyTools}, {"after these its actions need a person: ", s.OutsideTools}} {
+			if len(r.list) > 0 {
+				rules = append(rules, s.Ref+": "+r.what+strings.Join(r.list, ", "))
+			}
+		}
+		asks = asks || len(s.ApproveTools) > 0 || len(s.OutsideTools) > 0
+	}
+	if len(rules) > 0 {
+		add("tool-rules", OK, "tool rules enforced at every level: "+strings.Join(rules, "; "), "", "ASI02")
+	}
+	switch {
+	case in.OnInjection == "ask":
+		add("injection", OK, "tool results are checked for orders to the agent; after one, its actions wait for a person", "", "ASI01")
+		asks = asks || in.EffectiveAutonomy == "L3" || in.EffectiveAutonomy == ""
+	case in.OnInjection == "log":
+		add("injection", Warn, "suspicious tool results are only recorded", "bairav agent deploy ... --on-injection ask", "ASI01")
+	case len(in.Skills) > 0:
+		add("injection", Warn, "tool results aren't checked for orders to the agent (prompt injection)", "bairav agent deploy ... --on-injection ask", "ASI01")
+	}
+	if asks && in.ApproverSecret == "" && in.EffectiveAutonomy != "L1" && in.EffectiveAutonomy != "L2" {
+		add("approvers", Gap, "some calls wait for a person, but there's no approver Secret: every one of them is refused",
+			"bairav agent deploy ... --approver-secret NAME:KEY", "ASI09")
+	}
+	if in.MaxRefusals > 0 {
+		add("cut-off", OK, fmt.Sprintf("cut off from a tool server after %d refused calls in 10 minutes", in.MaxRefusals), "", "ASI10")
+	}
+	// Budgets are enforced by the agent's own DLP sidecars.
+	if in.BudgetRPM > 0 || in.BudgetTokens > 0 {
+		var parts []string
+		if in.BudgetRPM > 0 {
+			parts = append(parts, fmt.Sprintf("%d requests/min", in.BudgetRPM))
+		}
+		if in.BudgetTokens > 0 {
+			parts = append(parts, fmt.Sprintf("%d tokens/day", in.BudgetTokens))
+		}
+		if in.AgentDLP == "" {
+			add("budget", Gap, "a budget is set ("+strings.Join(parts, ", ")+") but the Agent has no dlpRef, so no sidecar enforces it",
+				"bairav agent deploy ... --dlp-policy POLICY", "ASI08")
+		} else {
+			add("budget", OK, "budget enforced per model: "+strings.Join(parts, ", "), "", "ASI08", "ASI10")
+			var open []string
+			for _, m := range in.Models {
+				if m.Found && !m.AccessToken {
+					open = append(open, m.Ref)
+				}
+			}
+			if len(open) > 0 {
+				add("model-access", Warn, "the agent can call "+strings.Join(open, ", ")+" directly and skip its budget",
+					"bairav model deploy ... --access-secret NAME:KEY", "ASI08")
+			} else if len(in.Models) > 0 {
+				add("model-access", OK, "its models only answer DLP sidecars, so the budget can't be skipped", "", "ASI08")
+			}
+		}
+	} else if in.EffectiveAutonomy == "L3" {
+		add("budget", Gap, "autonomy L3 (unattended) with no budget: nothing caps a runaway loop",
+			"bairav agent deploy ... --budget-rpm N --budget-tokens-per-day N", "ASI08")
 	}
 
 	// Models.
@@ -307,6 +412,28 @@ func Build(in Input, now time.Time) Report {
 		} else if len(skillUnpinned) > 0 {
 			add("tool-pin", Warn, "tools trusted on first sight, not reviewed: "+strings.Join(skillUnpinned, ", "),
 				"bairav skill approve NAME (after reading the tool descriptions and read-only hints)", "ASI04")
+		}
+	}
+
+	// A tool guard only holds if there's no way around it.
+	rank, managed := autonomyRank[in.EffectiveAutonomy]
+	if (managed && rank <= 2) || len(rules) > 0 || in.OnInjection == "ask" {
+		var open []string
+		for _, s := range in.Skills {
+			ruled := len(s.AllowTools)+len(s.ApproveTools)+len(s.DenyTools)+len(s.OutsideTools) > 0 || in.OnInjection == "ask"
+			if s.Found && !s.AccessToken && ((managed && rank <= 2) || ruled) {
+				open = append(open, s.Ref)
+			}
+		}
+		switch {
+		case len(open) > 0 && (rank == 1 || asks || in.RiskTier != "low"):
+			add("skill-access", Gap, "the agent can call "+strings.Join(open, ", ")+" directly and skip its autonomy level and tool rules",
+				"bairav skill deploy ... --access-secret NAME:KEY", "ASI02", "ASI03")
+		case len(open) > 0:
+			add("skill-access", Warn, "the agent can call "+strings.Join(open, ", ")+" directly and skip its autonomy level and tool rules",
+				"bairav skill deploy ... --access-secret NAME:KEY", "ASI02", "ASI03")
+		case len(in.Skills) > len(missing):
+			add("skill-access", OK, "guarded Skills only take calls through the agent's tool guard, and log which agent called", "", "ASI02", "ASI03")
 		}
 	}
 

@@ -70,6 +70,7 @@ flowchart LR
 
     It fails closed on anything it can't parse.
 - **Autonomy is earned, not configured.** Agents start at L0: they see and call only tools their MCP server marks read-only. A higher level only takes effect after `bairav agent promote` records a clean pass^k on the security suite (prompt injection, leaks, exfiltration, tool poisoning), mapped to the [OWASP Top 10 for Agentic Applications](docs/owasp-agentic.md).
+- **A person stays in charge.** At L1 every tool call that isn't read-only waits for someone to approve it (`bairav agent approvals`); at L2 it runs and is listed for review. Rules per tool hold at every level (`--tool-approve "crm:refund_order(amount > 50)"`, `--tool-deny "crm:delete_*"`), and budgets cap requests and tokens. When a mail or web page carries orders for the agent, a [small built-in model](docs/injection-model.md) notices and its next actions need a person. `bairav agent activity` shows what it did, and `bairav agent suspend` stops it within seconds.
 - **A whole agent setup from one file.** `bairav blueprint deploy support-desk --set image=...` creates the model, tools, DLP policy, network limits and eval gate together, after checking them against secure-by-default rules ([blueprints](docs/blueprints.md)).
 - **Self-hosted, Apache-2.0.** Nothing leaves your machine or cluster unless you point a model at a provider.
 
@@ -110,6 +111,7 @@ Build from source instead (Go 1.22+): `make rebuild-all`, then use `bin/bairav`.
 | The dashboard | [docs/quickstart-dashboard.md](docs/quickstart-dashboard.md) |
 | Kubernetes setup | [docs/quickstart-k8s.md](docs/quickstart-k8s.md) |
 | Running in production: checklist, HA, earned autonomy, egress, tool pinning, support | [docs/production.md](docs/production.md) |
+| Prompt injection: the built-in model, with its numbers | [docs/injection-model.md](docs/injection-model.md) |
 | OWASP agentic risks: what's covered, how to test it | [docs/owasp-agentic.md](docs/owasp-agentic.md) |
 | Verify signatures, SBOMs and provenance | [docs/verify-release.md](docs/verify-release.md) |
 
@@ -120,7 +122,7 @@ Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). What changed: [CHANG
 Alpha (see the [releases](https://github.com/bairav-foundation/orch-engine/releases) for the current version, and [versions and support](docs/production.md#versions-and-support)). The CRDs are `orch.bairavs.com/v1alpha1` (the Kubernetes API version, which stays at v1alpha1 until the fields settle; it is not the release number). Known limits today:
 - CPU serving via llama.cpp by default; vLLM on GPU nodes is experimental (`--backend vllm`, Kubernetes only)
 - DLP is pattern-based: no names or addresses yet
-- Autonomy: L0 (read-only tools) is enforced; approvals and budgets for L1 to L3 are planned
+- Autonomy: approvals and budgets are per agent and kept in memory; no shared team budgets yet
 - No Helm chart yet
 
 Issues and ideas are very welcome.

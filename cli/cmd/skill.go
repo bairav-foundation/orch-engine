@@ -81,6 +81,8 @@ func init() {
 		"k8s target: DLPPolicy (same namespace) enforced on tool arguments and tool results")
 	skillDeployCmd.Flags().String("auth-secret", "",
 		"k8s target, remote Skills: Secret holding the server's bearer token, as NAME:KEY")
+	skillDeployCmd.Flags().String("access-secret", "",
+		"k8s target: Secret holding an access token, as NAME:KEY; the Skill then only takes calls through its agents' tool guards (needs --dlp-ref, or a remote Skill)")
 	skillDeployCmd.Flags().Bool("dlp", false,
 		"docker target: put the MCP-mode DLP proxy in front of the Skill")
 	skillDeployCmd.Flags().StringSlice("dlp-pack", nil,
@@ -163,6 +165,7 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 	}
 	dlpRef, _ := cmd.Flags().GetString("dlp-ref")
 	authSecret, _ := cmd.Flags().GetString("auth-secret")
+	accessSecret, _ := cmd.Flags().GetString("access-secret")
 	out := cmd.OutOrStdout()
 
 	ctx, cancel := signal.NotifyContext(context.Background(),
@@ -181,8 +184,8 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--egress and --egress-allow are for --target k8s (they become a NetworkPolicy)")
 	}
 	if target == "docker" {
-		if dlpRef != "" || authSecret != "" {
-			return fmt.Errorf("--dlp-ref and --auth-secret are for --target k8s; on docker use --dlp (and $%s for a remote token)", compose.MCPTokenEnv)
+		if dlpRef != "" || authSecret != "" || accessSecret != "" {
+			return fmt.Errorf("--dlp-ref, --auth-secret and --access-secret are for --target k8s; on docker use --dlp (and $%s for a remote token)", compose.MCPTokenEnv)
 		}
 		hostPort, _ := cmd.Flags().GetInt("host-port")
 		spec := compose.SkillSpec{Name: name, Image: image, URL: remoteURL, Transport: transport, Port: port, HostPort: hostPort}
@@ -211,13 +214,13 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 	if authSecret != "" && remoteURL == "" {
 		return fmt.Errorf("--auth-secret is for remote Skills (deploy a URL, not an image)")
 	}
-	var secretRef *corev1.SecretKeySelector
-	if authSecret != "" {
-		sn, key, ok := strings.Cut(authSecret, ":")
-		if !ok || sn == "" || key == "" {
-			return fmt.Errorf("--auth-secret wants NAME:KEY, got %q", authSecret)
-		}
-		secretRef = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: sn}, Key: key}
+	secretRef, err := secretKeyFlag("--auth-secret", authSecret)
+	if err != nil {
+		return err
+	}
+	accessRef, err := secretKeyFlag("--access-secret", accessSecret)
+	if err != nil {
+		return err
 	}
 
 	c, err := k8sclient.New()
@@ -257,6 +260,7 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 	desired := buildSkillCR(name, namespace, image, transport, healthPath, port32)
 	desired.Spec.URL = remoteURL
 	desired.Spec.AuthSecretRef = secretRef
+	desired.Spec.AccessTokenSecretRef = accessRef
 	if dlpRef != "" {
 		desired.Spec.DLPRef = &orchv1alpha1.LocalObjectReference{Name: dlpRef}
 	}
@@ -278,6 +282,7 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 			desired.Spec.Egress = existing.Spec.Egress // a redeploy doesn't silently reopen egress
 			fmt.Fprintln(out, "Egress:     keeping restricted (pass --egress open to remove)")
 		}
+		keepSkillSpecFields(cmd, &desired.Spec, existing.Spec, out)
 		existing.Spec = desired.Spec
 		if err := c.Update(ctx, &existing); err != nil {
 			return fmt.Errorf("update skill: %w", err)
@@ -292,6 +297,36 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	return pollSkillUntilReady(ctx, c, key, timeout, out, cmd.ErrOrStderr())
+}
+
+// secretKeyFlag parses a NAME:KEY flag; "" is no Secret.
+func secretKeyFlag(flag, v string) (*corev1.SecretKeySelector, error) {
+	if v == "" {
+		return nil, nil
+	}
+	name, key, ok := strings.Cut(v, ":")
+	if !ok || name == "" || key == "" {
+		return nil, fmt.Errorf("%s wants NAME:KEY, got %q", flag, v)
+	}
+	return &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: key}, nil
+}
+
+// keepSkillSpecFields carries protections over a redeploy: approved tools,
+// DLP and the access token go away only when a flag says so. A new image
+// whose tools changed is then held back until `bairav skill approve`.
+func keepSkillSpecFields(cmd *cobra.Command, spec *orchv1alpha1.SkillSpec, old orchv1alpha1.SkillSpec, out io.Writer) {
+	if len(old.ToolsPin) > 0 {
+		spec.ToolsPin = old.ToolsPin
+		fmt.Fprintf(out, "Tools:      keeping the %d approved (new or changed ones wait for bairav skill approve)\n", len(old.ToolsPin))
+	}
+	if !cmd.Flags().Changed("dlp-ref") && old.DLPRef != nil {
+		spec.DLPRef = old.DLPRef
+		fmt.Fprintf(out, "DLP:        keeping DLPPolicy %s (pass --dlp-ref \"\" to remove)\n", old.DLPRef.Name)
+	}
+	if !cmd.Flags().Changed("access-secret") && old.AccessTokenSecretRef != nil {
+		spec.AccessTokenSecretRef = old.AccessTokenSecretRef
+		fmt.Fprintln(out, "Access:     keeping the access token (pass --access-secret \"\" to remove)")
+	}
 }
 
 // -------------------------------------------------------------------------

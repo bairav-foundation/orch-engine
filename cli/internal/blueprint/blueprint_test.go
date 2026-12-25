@@ -187,3 +187,172 @@ func TestDocsExample(t *testing.T) {
 		t.Fatalf("docs example should lint clean:\n%s", lintMsgs(bp))
 	}
 }
+
+// Approvals and budgets: rendered onto the Agent, and checked.
+func TestApprovalsAndBudget(t *testing.T) {
+	bp := render(t, "support-desk", map[string]string{"image": "x"})
+	l1 := *bp
+	l1.Spec.Agent.Autonomy = "L1"
+	l1.Spec.Evals.Suites = []string{"builtin:security"}
+	if !strings.Contains(lintMsgs(&l1), "no approver Secret") {
+		t.Fatalf("L1 without approvers should warn:\n%s", lintMsgs(&l1))
+	}
+	l1.Spec.Agent.Approvals = &Approvals{ApproverSecret: "support-approvers", Timeout: "5m"}
+	if strings.Contains(lintMsgs(&l1), "no approver Secret") {
+		t.Fatalf("approvers set:\n%s", lintMsgs(&l1))
+	}
+	l1.Spec.Agent.Approvals.Timeout = "soon"
+	if !HasErrors(Lint(&l1)) {
+		t.Fatal("a bad timeout is an error")
+	}
+
+	l2 := l1
+	l2.Spec.Agent.Autonomy, l2.Spec.Agent.Approvals = "L2", nil
+	if !strings.Contains(lintMsgs(&l2), "no approver Secret") {
+		t.Fatalf("L2 needs someone to review:\n%s", lintMsgs(&l2))
+	}
+
+	l3 := *bp
+	l3.Spec.Agent.Autonomy, l3.Spec.Agent.RiskTier = "L3", "low"
+	l3.Spec.Evals.Suites = []string{"builtin:security"}
+	if !strings.Contains(lintMsgs(&l3), "needs a budget") {
+		t.Fatalf("L3 without a budget is an error:\n%s", lintMsgs(&l3))
+	}
+	l3.Spec.Agent.Budget = &Budget{RequestsPerMinute: 30, TokensPerDay: 200000}
+	if strings.Contains(lintMsgs(&l3), "needs a budget") {
+		t.Fatalf("budget set:\n%s", lintMsgs(&l3))
+	}
+
+	// Rendered: the approver Secret ref (key defaults to token), the
+	// budget, and a dlpRef on the Agent so its sidecars enforce the budget.
+	ag := bp.Spec.Agent
+	ag.Approvals = &Approvals{ApproverSecret: "support-approvers"}
+	ag.Budget = &Budget{TokensPerDay: 1000}
+	bp.Spec.Agent = ag
+	objs := Manifests(bp, "builtin:support-desk")
+	spec := objs[len(objs)-1]["spec"].(map[string]interface{})
+	ref := spec["approvals"].(map[string]interface{})["approverSecretRef"].(map[string]interface{})
+	if ref["name"] != "support-approvers" || ref["key"] != "token" {
+		t.Fatalf("approver ref: %v", ref)
+	}
+	if spec["budget"].(map[string]interface{})["tokensPerDay"] != int64(1000) || spec["dlpRef"] == nil {
+		t.Fatalf("budget: %v", spec)
+	}
+}
+
+// The Skill's access token: rendered, listed for deploy to create, checked.
+func TestSkillAccessToken(t *testing.T) {
+	bp := render(t, "support-desk", map[string]string{"image": "x"})
+	bp.Spec.Agent.Approvals = &Approvals{ApproverSecret: "people/pin"}
+	if got := bp.TokenSecrets(); len(got) != 2 || got[0] != (SecretRef{"crm-access", "token"}) || got[1] != (SecretRef{"people", "pin"}) {
+		t.Fatalf("secrets: %v", got)
+	}
+	var ref map[string]interface{}
+	for _, o := range Manifests(bp, "x") {
+		if o.Kind() == "Skill" {
+			ref, _ = o["spec"].(map[string]interface{})["accessTokenSecretRef"].(map[string]interface{})
+		}
+	}
+	if ref["name"] != "crm-access" || ref["key"] != "token" {
+		t.Fatalf("skill: %v", ref)
+	}
+	bp.Spec.Skills = append([]Skill(nil), bp.Spec.Skills...)
+	bp.Spec.Skills[0].AccessTokenSecret = ""
+	if !strings.Contains(lintMsgs(bp), "skip its autonomy level") {
+		t.Fatalf("no token should warn:\n%s", lintMsgs(bp))
+	}
+	bp.Spec.Skills[0].AccessTokenSecret = "Not A Name"
+	if !HasErrors(Lint(bp)) {
+		t.Fatal("bad Secret name")
+	}
+}
+
+func TestToolRules(t *testing.T) {
+	bp := render(t, "support-desk", map[string]string{"image": "x"})
+	bp.Spec.Skills[0].Tools = &ToolRules{Approve: []string{"refund_*"}, Deny: []string{"delete_*"}}
+	if !HasErrors(Lint(bp)) || !strings.Contains(lintMsgs(bp), "nobody can approve") {
+		t.Fatalf("at L0 an approve rule needs an approver:\n%s", lintMsgs(bp))
+	}
+	bp.Spec.Agent.Approvals = &Approvals{ApproverSecret: "support-approvers"}
+	if HasErrors(Lint(bp)) {
+		t.Fatalf("approver set:\n%s", lintMsgs(bp))
+	}
+	objs := Manifests(bp, "builtin:support-desk")
+	spec := objs[len(objs)-1]["spec"].(map[string]interface{})
+	tools, _ := spec["tools"].([]interface{})
+	if len(tools) != 1 {
+		t.Fatalf("spec.tools: %v", spec["tools"])
+	}
+	r := tools[0].(map[string]interface{})
+	if r["skill"] != "crm" || r["allow"] != nil || r["deny"].([]interface{})[0] != "delete_*" || spec["maxRefusals"] != 10 {
+		t.Fatalf("rules: %v, maxRefusals %v", r, spec["maxRefusals"])
+	}
+	bp.Spec.Skills[0].Tools = &ToolRules{Deny: []string{"refund(amount > lots)"}}
+	if !HasErrors(Lint(bp)) {
+		t.Fatal("a rule that can't be read is an error")
+	}
+	bp.Spec.Skills[0].Tools = &ToolRules{}
+	if !HasErrors(Lint(bp)) {
+		t.Fatal("tools: with no rules in it is most likely a mistake")
+	}
+}
+
+func TestModelAccessToken(t *testing.T) {
+	bp := render(t, "support-desk", map[string]string{"image": "x"})
+	bp.Spec.Agent.Budget = &Budget{TokensPerDay: 1000}
+	if !strings.Contains(lintMsgs(bp), "skip its budget") {
+		t.Fatalf("a budget that can be skipped should warn:\n%s", lintMsgs(bp))
+	}
+	bp.Spec.Agent.Budget = nil
+	bp.Spec.Models[0].AccessTokenSecret = "model-access"
+	if strings.Contains(lintMsgs(bp), "budget") {
+		t.Fatalf("token set:\n%s", lintMsgs(bp))
+	}
+	found := false
+	for _, r := range bp.TokenSecrets() {
+		found = found || r == SecretRef{Name: "model-access", Key: "token"}
+	}
+	if !found {
+		t.Fatalf("deploy should create the Secret: %v", bp.TokenSecrets())
+	}
+	objs := Manifests(bp, "builtin:support-desk")
+	for _, o := range objs {
+		spec := o["spec"].(map[string]interface{})
+		if o.Kind() == "Model" && spec["accessTokenSecretRef"] == nil {
+			t.Fatalf("model: %v", spec)
+		}
+		if o.Kind() == "Agent" && spec["dlpRef"] == nil {
+			t.Fatal("the agent needs a sidecar to hold the model's token")
+		}
+	}
+	bp.Spec.DLP = nil
+	if !HasErrors(Lint(bp)) {
+		t.Fatal("no proxy, nothing checks the token")
+	}
+}
+
+func TestOnInjection(t *testing.T) {
+	bp := render(t, "support-desk", map[string]string{"image": "x"})
+	objs := Manifests(bp, "builtin:support-desk")
+	if spec := objs[len(objs)-1]["spec"].(map[string]interface{}); spec["onInjection"] != "ask" {
+		t.Fatalf("%v", spec["onInjection"])
+	}
+	bp.Spec.Agent.OnInjection = ""
+	if !strings.Contains(lintMsgs(bp), "onInjection: ask") {
+		t.Fatalf("a medium-risk agent with tools should be told:\n%s", lintMsgs(bp))
+	}
+	bp.Spec.Agent.OnInjection = "block"
+	if !HasErrors(Lint(bp)) {
+		t.Fatal("block isn't a choice")
+	}
+	bp.Spec.Agent.OnInjection = "ask"
+	bp.Spec.Agent.Autonomy, bp.Spec.Agent.RiskTier, bp.Spec.Agent.Budget = "L3", "low", &Budget{TokensPerDay: 1}
+	if !strings.Contains(lintMsgs(bp), "nobody can approve") {
+		t.Fatalf("L3 has nobody to ask:\n%s", lintMsgs(bp))
+	}
+	bp.Spec.Agent.Approvals = &Approvals{ApproverSecret: "a"}
+	bp.Spec.Skills[0].Tools = &ToolRules{Outside: []string{"read_*"}}
+	if strings.Contains(lintMsgs(bp), "nobody can approve") {
+		t.Fatalf("%s", lintMsgs(bp))
+	}
+}

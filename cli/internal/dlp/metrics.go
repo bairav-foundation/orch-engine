@@ -49,7 +49,10 @@ type Metrics struct {
 	requests    map[string]uint64    // by outcome: pass, redact, block, audit_only
 	hits        map[[2]string]uint64 // by side (request/response/attachment) and label
 	attachments map[[2]string]uint64 // by kind and outcome: scanned, uninspected, blocked
-	toolBlocks  map[string]uint64    // MCP tool calls refused, by reason: autonomy, tool_pin
+	suspicious  uint64               // tool results the injection model flagged
+	toolBlocks  map[string]uint64    // MCP tool calls refused, by reason: autonomy, tool_pin, approval, rule, caller, cut_off
+	approvals   map[string]uint64    // autonomy L1 approvals, by status: requested, approved, denied, expired, cancelled
+	budget      *budgetState         // set by NewProxy when a budget is configured
 	ocrFailures uint64
 	auditFails  uint64
 	latency     histogram
@@ -68,6 +71,7 @@ func (m *Metrics) record(e AuditEntry) {
 		m.hits = map[[2]string]uint64{}
 		m.attachments = map[[2]string]uint64{}
 		m.toolBlocks = map[string]uint64{}
+		m.approvals = map[string]uint64{}
 	}
 	switch e.Event {
 	case "":
@@ -76,6 +80,36 @@ func (m *Metrics) record(e AuditEntry) {
 		return
 	case "mcp_tools_blocked":
 		m.toolBlocks["tool_pin"]++
+		return
+	case "mcp_rule_blocked":
+		m.toolBlocks["rule"]++
+		return
+	case "mcp_agent_stopped":
+		m.toolBlocks["cut_off"]++
+		return
+	case "mcp_suspicious_text":
+		m.suspicious++
+		return
+	case "mcp_caller_refused":
+		m.toolBlocks["caller"]++
+		return
+	case "model_caller_refused":
+		m.requests["unauthorized"]++
+		return
+	case "budget_exceeded":
+		return // counted by the budget itself
+	case "mcp_approval":
+		if e.Approval != nil {
+			st := e.Approval.Status
+			if st == "pending" {
+				st = "requested"
+			}
+			m.approvals[st]++
+			switch st {
+			case ApprovalDenied, ApprovalExpired, ApprovalCancelled, ApprovalRepeat, ApprovalOverflow:
+				m.toolBlocks["approval"]++
+			}
+		}
 		return
 	default: // tool-list records aren't requests
 		return
@@ -166,10 +200,36 @@ func (m *Metrics) Write(w io.Writer) error {
 		fmt.Fprintf(&b, "bairav_dlp_attachments_total{kind=%q,outcome=%q} %d\n", k[0], k[1], m.attachments[k])
 	}
 
-	b.WriteString("# HELP bairav_dlp_tool_calls_blocked_total MCP tool calls refused, by reason (autonomy: not allowed at the agent's level; tool_pin: tool changed or not approved).\n")
+	b.WriteString("# HELP bairav_dlp_suspicious_texts_total Tool results that look like orders to the agent (injection model).\n")
+	b.WriteString("# TYPE bairav_dlp_suspicious_texts_total counter\n")
+	fmt.Fprintf(&b, "bairav_dlp_suspicious_texts_total %d\n", m.suspicious)
+	b.WriteString("# HELP bairav_dlp_tool_calls_blocked_total MCP tool calls refused, by reason (autonomy: not allowed at the agent's level; tool_pin: tool changed or not approved; approval: a person said no or nobody answered; caller: no Skill access token; rule: not allowed by the agent's tool rules; cut_off: refused too often, tools cut off).\n")
 	b.WriteString("# TYPE bairav_dlp_tool_calls_blocked_total counter\n")
 	for _, k := range sortedKeys(m.toolBlocks) {
 		fmt.Fprintf(&b, "bairav_dlp_tool_calls_blocked_total{reason=%q} %d\n", k, m.toolBlocks[k])
+	}
+
+	b.WriteString("# HELP bairav_dlp_approvals_total Autonomy L1 approvals for tool calls, by status (requested, approved, denied, expired, cancelled, repeat, overflow; at L2 recorded, reviewed).\n")
+	b.WriteString("# TYPE bairav_dlp_approvals_total counter\n")
+	for _, k := range sortedKeys(m.approvals) {
+		fmt.Fprintf(&b, "bairav_dlp_approvals_total{status=%q} %d\n", k, m.approvals[k])
+	}
+
+	if m.budget != nil {
+		used, rej := m.budget.snapshot()
+		b.WriteString("# HELP bairav_dlp_budget_tokens_today Tokens used today (UTC) against this agent's budget, as the model reports them.\n")
+		b.WriteString("# TYPE bairav_dlp_budget_tokens_today gauge\n")
+		fmt.Fprintf(&b, "bairav_dlp_budget_tokens_today %d\n", used)
+		if m.budget.b.TokensPerDay > 0 {
+			b.WriteString("# HELP bairav_dlp_budget_tokens_per_day The daily token budget.\n")
+			b.WriteString("# TYPE bairav_dlp_budget_tokens_per_day gauge\n")
+			fmt.Fprintf(&b, "bairav_dlp_budget_tokens_per_day %d\n", m.budget.b.TokensPerDay)
+		}
+		b.WriteString("# HELP bairav_dlp_budget_rejections_total Requests refused for being over budget, by limit.\n")
+		b.WriteString("# TYPE bairav_dlp_budget_rejections_total counter\n")
+		for _, k := range sortedKeys(rej) {
+			fmt.Fprintf(&b, "bairav_dlp_budget_rejections_total{limit=%q} %d\n", k, rej[k])
+		}
 	}
 
 	b.WriteString("# HELP bairav_dlp_ocr_failures_total Images or PDFs the OCR server couldn't read (each one was blocked).\n")
@@ -199,7 +259,7 @@ func writeHistogram(b *strings.Builder, name, help string, h *histogram) {
 	fmt.Fprintf(b, "%s_bucket{le=\"+Inf\"} %d\n%s_sum %g\n%s_count %d\n", name, h.n, name, h.sum, name, h.n)
 }
 
-func sortedKeys(m map[string]uint64) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

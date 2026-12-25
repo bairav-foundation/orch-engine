@@ -12,6 +12,9 @@ import (
 	"net"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/bairav-foundation/orch-engine/cli/internal/dlp"
 )
 
 // Finding is one lint result.
@@ -100,6 +103,16 @@ func Lint(bp *Blueprint) []Finding {
 		if m.Repo == "" {
 			errf(f+".repo", "", "the Hugging Face repo is required")
 		}
+		if m.AccessTokenSecret != "" {
+			if r := secretRef(m.AccessTokenSecret); !dnsLabelRe.MatchString(r.Name) {
+				errf(f+".accessTokenSecret", "", "%q isn't a Secret name (use name or name/key)", m.AccessTokenSecret)
+			}
+			if s.DLP == nil {
+				errf(f+".accessTokenSecret", "ASI08", "the model's DLP proxy checks the token, so it needs spec.dlp")
+			}
+		} else if ag.Budget != nil {
+			warnf(f+".accessTokenSecret", "ASI08", "without an access token the agent can call %s directly and skip its budget", m.Name)
+		}
 		if prev, dup := names["model/"+m.Name]; dup {
 			errf(f+".name", "", "duplicate model name (also %s)", prev)
 		}
@@ -119,6 +132,33 @@ func Lint(bp *Blueprint) []Finding {
 		}
 		if !transports[sk.Transport] {
 			errf(f+".transport", "", "%q: use sse or http", sk.Transport)
+		}
+		if r := sk.Tools; r != nil {
+			if err := dlp.CheckToolRules(r.Allow, r.Approve, r.Deny, r.Outside); err != nil {
+				errf(f+".tools", "", "%v", err)
+			}
+			if len(r.Allow)+len(r.Approve)+len(r.Deny)+len(r.Outside) == 0 {
+				errf(f+".tools", "", "no rules in it: set allow, approve, deny or outside")
+			}
+			if len(r.Outside) > 0 && level == 3 && (ag.Approvals == nil || ag.Approvals.ApproverSecret == "") {
+				errf("spec.agent.approvals.approverSecret", "ASI09", "%s.outside makes the agent's actions wait for a person, but nobody can approve without an approver Secret", f+".tools")
+			}
+			if len(r.Approve) > 0 && level != 1 && level != 2 && (ag.Approvals == nil || ag.Approvals.ApproverSecret == "") {
+				errf("spec.agent.approvals.approverSecret", "ASI09", "%s.approve makes calls wait for a person, but nobody can approve without an approver Secret", f+".tools")
+			}
+			if sk.AccessTokenSecret == "" && okLevel && level == 3 {
+				warnf(f+".accessTokenSecret", "ASI03", "without an access token the agent can call %s directly and skip these tool rules", sk.Name)
+			}
+		}
+		if sk.AccessTokenSecret != "" {
+			if r := secretRef(sk.AccessTokenSecret); !dnsLabelRe.MatchString(r.Name) {
+				errf(f+".accessTokenSecret", "", "%q isn't a Secret name (use name or name/key)", sk.AccessTokenSecret)
+			}
+			if s.DLP == nil && sk.URL == "" {
+				errf(f+".accessTokenSecret", "ASI03", "the Skill's MCP proxy checks the token, so it needs spec.dlp")
+			}
+		} else if okLevel && level <= 2 {
+			warnf(f+".accessTokenSecret", "ASI03", "without an access token the agent can call %s directly and skip its autonomy level", sk.Name)
 		}
 		if prev, dup := names["skill/"+sk.Name]; dup {
 			errf(f+".name", "", "duplicate skill name (also %s)", prev)
@@ -209,6 +249,40 @@ func Lint(bp *Blueprint) []Finding {
 	}
 	if level >= 1 {
 		warnf("spec.agent.autonomy", "ASI10", "the agent starts at L0 until `bairav agent promote %s --to %s` records passing evals", ag.Name, ag.Autonomy)
+	}
+	if (level == 1 || level == 2) && (ag.Approvals == nil || ag.Approvals.ApproverSecret == "") {
+		warnf("spec.agent.approvals.approverSecret", "ASI09", "autonomy %s with no approver Secret: nobody can approve (L1: every write tool call times out) or review (L2)", ag.Autonomy)
+	}
+	if ap := ag.Approvals; ap != nil && ap.Timeout != "" {
+		if d, err := time.ParseDuration(ap.Timeout); err != nil || d <= 0 {
+			errf("spec.agent.approvals.timeout", "", "%q: use a duration like 2m", ap.Timeout)
+		}
+	}
+	if level == 3 && (ag.Budget == nil || (ag.Budget.RequestsPerMinute <= 0 && ag.Budget.TokensPerDay <= 0)) {
+		errf("spec.agent.budget", "ASI08", "autonomy L3 runs unattended, so it needs a budget (requestsPerMinute and/or tokensPerDay)")
+	}
+	if b := ag.Budget; b != nil {
+		if b.RequestsPerMinute < 0 || b.TokensPerDay < 0 {
+			errf("spec.agent.budget", "", "budget limits can't be negative")
+		}
+		if s.DLP == nil {
+			errf("spec.agent.budget", "ASI08", "a budget is enforced by the agent's DLP sidecars, so it needs spec.dlp")
+		}
+	}
+	switch ag.OnInjection {
+	case "", dlp.InjectionLog:
+		if tier >= 1 && len(s.Skills) > 0 {
+			warnf("spec.agent.onInjection", "ASI01", "a %s-risk agent with tools should set onInjection: ask, so an order hidden in a tool result needs a person before it's acted on", ag.RiskTier)
+		}
+	case dlp.InjectionAsk:
+		if level == 3 && (ag.Approvals == nil || ag.Approvals.ApproverSecret == "") {
+			errf("spec.agent.approvals.approverSecret", "ASI09", "onInjection: ask makes actions wait for a person, but nobody can approve without an approver Secret")
+		}
+	default:
+		errf("spec.agent.onInjection", "", "%q: use log or ask", ag.OnInjection)
+	}
+	if ag.MaxRefusals < 0 {
+		errf("spec.agent.maxRefusals", "", "can't be negative (0 = never cut off)")
 	}
 	if s.Evals.Consistency < 1 || s.Evals.Consistency > 20 {
 		errf("spec.evals.consistency", "", "%d: use 1-20", s.Evals.Consistency)

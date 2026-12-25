@@ -4,6 +4,8 @@
 package v1alpha1
 
 import (
+	"sort"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -19,6 +21,7 @@ import (
 // Deploying        — Dependencies satisfied; Pod is scheduling / starting.
 // Ready            — /health responding.
 // Failed           — Terminal error; see Conditions for the cause.
+// Suspended        — Stopped by spec.suspend; no Pod runs until it's resumed.
 //
 // The WaitingForDeps phase is the piece Model and Skill don't have.
 // Agents pull together a graph — if the graph isn't fully assembled the
@@ -32,7 +35,11 @@ const (
 	AgentPhaseDeploying      AgentPhase = "Deploying"
 	AgentPhaseReady          AgentPhase = "Ready"
 	AgentPhaseFailed         AgentPhase = "Failed"
+	AgentPhaseSuspended      AgentPhase = "Suspended"
 )
+
+// AnnotationSuspendReason says why an Agent is suspended (shown in status).
+const AnnotationSuspendReason = "orch.bairavs.com/suspend-reason"
 
 // LocalObjectReference is a reference by name, same-namespace by default.
 //
@@ -164,12 +171,117 @@ type AgentSpec struct {
 	// Autonomy is how far the agent may act on its own (OWASP's "least
 	// agency"): L0 suggests only (read-only tools), L1 acts with approval,
 	// L2 acts and every action is reviewed after, L3 acts unattended
-	// within a budget. A level above L0 needs eval evidence (see
-	// status.autonomy); L0 is enforced (read-only tools only). Empty means
-	// not managed: nothing is enforced.
+	// within a budget. A level above L0 needs eval evidence for this
+	// image, these models and these Skills; without it the agent runs at
+	// L0 (see status.autonomy). Empty means not managed: nothing is
+	// enforced.
 	// +optional
 	// +kubebuilder:validation:Enum=L0;L1;L2;L3
 	Autonomy AgentAutonomy `json:"autonomy,omitempty"`
+
+	// Approvals configures autonomy L1: at L1 every tool call that isn't
+	// read-only waits for a person to approve it. Without an approver
+	// secret nobody can approve, so those calls time out and are refused.
+	// +optional
+	Approvals *AgentApprovals `json:"approvals,omitempty"`
+
+	// Budget limits the agent's model calls, enforced by its DLP sidecars
+	// (so it needs spec.dlpRef): requests per minute and tokens per day,
+	// per model it uses. Over budget, calls get HTTP 429 before they reach
+	// the model. This is what "L3: unattended, within a budget" rests on.
+	// +optional
+	Budget *AgentBudget `json:"budget,omitempty"`
+
+	// Tools are rules for single tools, on top of the autonomy level: what
+	// the agent may never call, what always waits for a person, and, when
+	// allow is set, the only tools it gets. They apply at every level and
+	// only take away. At most one entry per Skill.
+	// +optional
+	// +listType=map
+	// +listMapKey=skill
+	Tools []AgentToolRules `json:"tools,omitempty"`
+
+	// MaxRefusals cuts the agent off from a Skill after this many refused
+	// tool calls within 10 minutes (not allowed at its level, against its
+	// rules, or denied by a person). It stays cut off until its Pod is
+	// replaced: bairav agent suspend, then resume. 0 = never.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MaxRefusals int32 `json:"maxRefusals,omitempty"`
+
+	// OnInjection is what to do when a tool result looks like orders to the
+	// agent (prompt injection), judged by a small built-in model. "log"
+	// records it. "ask" also puts the agent on alert: for 30 minutes every
+	// tool call that isn't read-only waits for a person, at any level and on
+	// any Skill (needs approvals.approverSecretRef). Empty = don't look.
+	// +optional
+	// +kubebuilder:validation:Enum=log;ask
+	OnInjection string `json:"onInjection,omitempty"`
+
+	// Suspend stops the agent: no Pod runs until it's false again. Tool
+	// calls waiting for approval are dropped, never run. The spec, Service
+	// and eval evidence stay. `bairav agent suspend` sets it.
+	// +optional
+	Suspend bool `json:"suspend,omitempty"`
+}
+
+// AgentToolRules are an agent's rules for one Skill's tools. A name may use
+// * for any run of characters ("delete_*"). Deny wins over allow, and both
+// win over approve. Deny and approve can look at one argument, with
+// > >= < <= for numbers and = != for text: "refund(amount > 50)",
+// "send_email(to != *@acme.com)". Such a rule also applies when the argument
+// is missing or can't be read.
+type AgentToolRules struct {
+	// Skill is the name of one of the agent's skillRefs.
+	// +kubebuilder:validation:MinLength=1
+	Skill string `json:"skill"`
+	// Allow, when set, is the only tools the agent sees and may call.
+	// +optional
+	Allow []string `json:"allow,omitempty"`
+	// Approve are tools whose every call waits for a person, whatever the
+	// agent's level (needs approvals.approverSecretRef to be approvable).
+	// +optional
+	Approve []string `json:"approve,omitempty"`
+	// Deny are tools the agent never sees and may not call.
+	// +optional
+	Deny []string `json:"deny,omitempty"`
+	// Outside are tools whose results come from people you don't know, like
+	// reading mail or a web page. After a call to one the agent is on alert:
+	// for 30 minutes every tool call that isn't read-only waits for a person.
+	// +optional
+	Outside []string `json:"outside,omitempty"`
+}
+
+// AgentBudget caps an agent's model use. Zero = no limit.
+type AgentBudget struct {
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	RequestsPerMinute int32 `json:"requestsPerMinute,omitempty"`
+	// TokensPerDay counts tokens as the model reports them (estimated when
+	// it reports none), per UTC day.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	TokensPerDay int64 `json:"tokensPerDay,omitempty"`
+}
+
+// AgentApprovals is how held tool calls get decided at autonomy L1.
+type AgentApprovals struct {
+	// ApproverSecretRef is the Secret key holding the approver token.
+	// Only the tool guard container gets it; the agent can't, so it can't
+	// approve its own calls. Who can read this Secret is who can approve.
+	// +optional
+	ApproverSecretRef *SecretKeyRef `json:"approverSecretRef,omitempty"`
+
+	// Timeout is how long a call waits for a decision (Go duration,
+	// default 2m). No decision means no.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([0-9]+(ms|s|m|h))+$`
+	Timeout string `json:"timeout,omitempty"`
+
+	// Webhook, when set, is POSTed a JSON event for every held call, so a
+	// chat bot can ask a person. Identifiers in the arguments are masked.
+	// +optional
+	Webhook string `json:"webhook,omitempty"`
 }
 
 // AgentRiskTier is how bad a mistake by an agent can be.
@@ -271,4 +383,45 @@ type AgentList struct {
 
 func init() {
 	SchemeBuilder.Register(&Agent{}, &AgentList{})
+}
+
+// ToolRules returns the agent's rules for a Skill, by its name in skillRefs;
+// nil = none.
+func (in *Agent) ToolRules(skill string) *AgentToolRules {
+	for i := range in.Spec.Tools {
+		if r := &in.Spec.Tools[i]; r.Skill == skill && len(r.Allow)+len(r.Approve)+len(r.Deny)+len(r.Outside) > 0 {
+			return r
+		}
+	}
+	return nil
+}
+
+// GoesOnAlert reports whether something can put the agent on alert, which
+// takes a tool guard in front of every one of its Skills.
+func (in *Agent) GoesOnAlert() bool {
+	for i := range in.Spec.Tools {
+		if len(in.Spec.Tools[i].Outside) > 0 {
+			return true
+		}
+	}
+	return in.Spec.OnInjection == "ask"
+}
+
+// Dependencies lists the Models and Skills the agent uses as "namespace/name",
+// sorted. Autonomy evidence records them (with the image): evidence only
+// counts for the agent it was earned with.
+func (in *Agent) Dependencies() (models, skills []string) {
+	names := func(refs []LocalObjectReference) []string {
+		out := make([]string, 0, len(refs))
+		for _, r := range refs {
+			ns := r.Namespace
+			if ns == "" {
+				ns = in.Namespace
+			}
+			out = append(out, ns+"/"+r.Name)
+		}
+		sort.Strings(out)
+		return out
+	}
+	return names(in.Spec.ModelRefs), names(in.Spec.SkillRefs)
 }

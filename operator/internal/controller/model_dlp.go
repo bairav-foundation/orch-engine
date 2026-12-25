@@ -135,6 +135,14 @@ func withModelDLP(d *appsv1.Deployment, dlp *resolvedDLPPolicy, port int32) {
 	d.Spec.Template.Annotations["orch.bairavs.com/dlp-policy-hash"] = dlp.hash
 }
 
+// withModelToken makes a Model's proxy refuse callers without its access token.
+func withModelToken(c *corev1.Container, m *orchv1alpha1.Model) {
+	if ref := m.Spec.AccessTokenSecretRef; ref != nil {
+		c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_MODEL_REQUIRE_TOKEN",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: requiredKey(ref)}})
+	}
+}
+
 // setEnv sets (or adds) one env var on a container.
 func setEnv(c *corev1.Container, name, value string) {
 	for i := range c.Env {

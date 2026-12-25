@@ -41,6 +41,9 @@ func validateModel(m *orchv1alpha1.Model) string {
 		return p
 	}
 	if !m.Spec.IsCloud() {
+		if m.Spec.AccessTokenSecretRef != nil && m.Spec.DLPRef == nil {
+			return "spec.accessTokenSecretRef is checked by the DLP proxy: set spec.dlpRef too"
+		}
 		return ""
 	}
 	if m.Spec.DLPRef != nil {
@@ -148,6 +151,7 @@ func (r *ModelReconciler) buildGatewayDeployment(m *orchv1alpha1.Model, labels m
 	}
 	pod := &d.Spec.Template.Spec
 	withMetrics(&pod.Containers[0], port)
+	withModelToken(&pod.Containers[0], m)
 	if orchv1alpha1.DLPAttachments(c.DLPAttachments).ReadsAttachments() {
 		pod.Containers = withOCR(pod.Containers)
 	}

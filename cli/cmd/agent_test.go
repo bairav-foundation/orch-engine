@@ -65,3 +65,16 @@ func TestBuildAgentCR_SetsCoreFields(t *testing.T) {
 		t.Errorf("managed-by label missing")
 	}
 }
+
+func TestCheckBudget(t *testing.T) {
+	budget := &orchv1alpha1.AgentBudget{RequestsPerMinute: 5}
+	if err := checkBudget(orchv1alpha1.AgentSpec{Budget: budget}); err == nil {
+		t.Error("a budget with no DLP sidecar to enforce it should be refused")
+	}
+	if err := checkBudget(orchv1alpha1.AgentSpec{Budget: budget, DLPRef: &orchv1alpha1.LocalObjectReference{Name: "guard"}}); err != nil {
+		t.Error(err)
+	}
+	if err := checkBudget(orchv1alpha1.AgentSpec{}); err != nil {
+		t.Error(err)
+	}
+}

@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -56,5 +57,26 @@ func TestRefsToStrings(t *testing.T) {
 			t.Errorf("got %v, want %v", got, want)
 			break
 		}
+	}
+}
+
+func TestRuleAndLimitLines(t *testing.T) {
+	got := ruleLines([]orchv1alpha1.AgentToolRules{{Skill: "crm", Approve: []string{"refund(amount > 50)"}, Deny: []string{"delete_*", "wipe"}}})
+	if len(got) != 2 || got[0] != "crm: ask a person refund(amount > 50)" || got[1] != "crm: never delete_*, wipe" {
+		t.Errorf("%q", got)
+	}
+	if l := limitsLine(orchv1alpha1.AgentSpec{Budget: &orchv1alpha1.AgentBudget{RequestsPerMinute: 30}, MaxRefusals: 5}); l != "30 model requests a minute · cut off after 5 refused tool calls" {
+		t.Errorf("%q", l)
+	}
+	if limitsLine(orchv1alpha1.AgentSpec{}) != "" {
+		t.Error("no limits, no line")
+	}
+}
+
+func TestToolEvents(t *testing.T) {
+	log := `{"timestamp":"2026-12-25T09:00:00Z","action":"block","event":"mcp_rule_blocked","calls":["wipe"],"tool_problems":["wipe: denied by the rule wipe"]}`
+	ev := toolEvents("support", "bot", "crm", strings.NewReader(log))
+	if len(ev) != 1 || ev[0].Kind != "refused" || ev[0].Model != "crm/wipe" || !strings.Contains(ev[0].Text, "denied by the rule") {
+		t.Errorf("%+v", ev)
 	}
 }

@@ -126,6 +126,16 @@ type ModelSpec struct {
 	// Local models only: cloud models always run behind the DLP gateway.
 	// +optional
 	DLPRef *LocalObjectReference `json:"dlpRef,omitempty"`
+
+	// AccessTokenSecretRef makes the Model's proxy refuse requests without
+	// this token. The operator gives it only to the DLP sidecars of agents
+	// that reference the Model, never to the agents themselves, so an agent
+	// can't go around its budget, and nothing else in the cluster can spend
+	// a cloud model's key. Needs the proxy: dlpRef, or a cloud provider. An
+	// agent needs spec.dlpRef to use such a Model, and, in another
+	// namespace, a Secret with the same name, key and value there.
+	// +optional
+	AccessTokenSecretRef *corev1.SecretKeySelector `json:"accessTokenSecretRef,omitempty"`
 }
 
 // Model backends. See ModelSpec.Backend.

@@ -31,7 +31,9 @@ bairav blueprint deploy ./my-agent.yaml --set image=ghcr.io/acme/bot:1
 ```
 
 - `deploy` pins each model to a commit and file SHA-256 (as `model deploy` does; `--no-pin` to skip), creates what's missing and updates what the same blueprint created earlier. It won't touch a resource with the same name that some other blueprint, or no blueprint, created.
-- Re-deploying keeps the operator's status and any autonomy evidence from `bairav agent promote`.
+- It creates the token Secrets the blueprint names (`accessTokenSecret`, `approverSecret`) with random tokens if they don't exist. Existing ones are left alone. `render` doesn't print Secrets; it tells you which ones to create.
+- An agent stopped with `bairav agent suspend` stays stopped when you deploy again.
+- Re-deploying keeps the operator's status, the tools approved with `bairav skill approve`, and any autonomy evidence from `bairav agent promote`. Evidence for another image, other models or other Skills no longer counts, so the agent is back at L0 until it's promoted again.
 - `render` prints ordinary Kubernetes YAML for GitOps (Argo CD, Flux) or `kubectl apply -f -`. A rendered blueprint needs no Orch Engine CLI, only the operator.
 
 ## Secure-by-default checks
@@ -45,6 +47,13 @@ Every blueprint is checked before it deploys. Errors stop the deploy; warnings a
 | A high-risk agent must read or block uploads (`attachments: redact`, `scan` or `block`) | error | |
 | A high-risk agent can't start above L1 | error | ASI09 |
 | Autonomy above L0 needs eval suites | error | ASI10 |
+| Autonomy L3 (unattended) needs a budget | error | ASI08 |
+| A budget needs `spec.dlp` (the agent's DLP sidecars enforce it) | error | ASI08 |
+| Autonomy L1 or L2 with no approver Secret: nobody can approve or review | warning | ASI09 |
+| A Skill with `tools.approve` below L1 or at L3, and no approver Secret | error | ASI09 |
+| A Skill without `accessTokenSecret`: the agent can call it directly and skip its level and tool rules | warning | ASI03 |
+| A medium- or high-risk agent with tools and no `onInjection: ask` | warning | ASI01 |
+| A budget, and a model without `accessTokenSecret`: the agent can call it directly and skip the budget | warning | ASI08 |
 | Autonomy above L0 without `builtin:security` | warning | ASI01 |
 | Above L0, the agent still starts at L0 until promoted | warning | ASI10 |
 | No owner, or no goal | warning | ASI10, ASI01 |
@@ -90,12 +99,26 @@ spec:
       allow:
         - cidr: 203.0.113.7/32    # your CRM API
           ports: [443]
+    approvals:                    # used at L1: a person approves each write
+      approverSecret: order-bot-approvers   # Secret name[/key], key defaults to token
+      timeout: 5m
+    onInjection: ask              # orders hidden in a tool result: actions wait for a person
+    maxRefusals: 10               # refused this often in 10 minutes: cut off
+    budget:                       # enforced by the agent's DLP sidecars
+      requestsPerMinute: 30
+      tokensPerDay: 200000
   models:
     - name: order-model
       repo: Qwen/Qwen2.5-1.5B-Instruct-GGUF
+      accessTokenSecret: order-model-access   # only the agent's DLP sidecar can call it
   skills:
     - name: crm
       image: ghcr.io/acme/crm-mcp:2.1   # or url: https://mcp.example.com/sse
+      accessTokenSecret: crm-access       # only the agent's tool guard can call it
+      tools:                              # rules at every level; * matches anything
+        approve: ["refund_order(amount > 50)", close_account]   # these calls wait for a person
+        deny: [delete_*]                  # never
+        outside: [read_ticket]            # written by strangers: actions after it wait for a person
   dlp:
     packs: [global-safe]
     attachments: redact           # defaultAction redact, direction both

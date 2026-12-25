@@ -28,6 +28,8 @@ spec:
     goal: Answer customer questions about orders using the CRM, without exposing personal or payment data.
     riskTier: medium
     autonomy: L0
+    onInjection: ask  # a tool result with orders for the agent: its actions need a person
+    maxRefusals: 10   # refused this often in 10 minutes: cut off until a person looks
     egress:
       mode: restricted
   models:
@@ -38,6 +40,7 @@ spec:
       image: {{ .crm_image }}
       transport: sse
       port: 3000
+      accessTokenSecret: crm-access   # created on deploy; only the agent's tool guard gets it
   dlp:
     packs: [global-safe, india]
     defaultAction: redact

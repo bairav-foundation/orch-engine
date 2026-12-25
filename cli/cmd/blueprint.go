@@ -9,6 +9,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,7 +20,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -134,6 +138,10 @@ var blueprintRenderCmd = &cobra.Command{
 		if blueprint.HasErrors(fs) {
 			return fmt.Errorf("blueprint %s has errors", bp.Name)
 		}
+		for _, s := range bp.TokenSecrets() {
+			// Not in the output: a token doesn't belong in Git.
+			fmt.Fprintf(cmd.ErrOrStderr(), "needs a Secret: kubectl create secret generic %s -n %s --from-literal=%s=\"$(openssl rand -hex 32)\"\n", s.Name, bp.Spec.Namespace, s.Key)
+		}
 		y, err := blueprint.YAML(blueprint.Manifests(bp, source))
 		if err != nil {
 			return err
@@ -244,6 +252,9 @@ func runBlueprintDeploy(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
+		for _, s := range bp.TokenSecrets() {
+			fmt.Fprintf(out, "Secret:    %s/%s, created with a random token if it doesn't exist\n", bp.Spec.Namespace, s.Name)
+		}
 		fmt.Fprintf(out, "\n# --dry-run: these %d resources would be created in %s (nothing changed)\n%s", len(objs), bp.Spec.Namespace, y)
 		return nil
 	}
@@ -254,6 +265,9 @@ func runBlueprintDeploy(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(out, "\nContext:   %s\nNamespace: %s\n", k8sclient.CurrentContext(), bp.Spec.Namespace)
 	if err := ensureNamespace(ctx, c, bp.Spec.Namespace, out); err != nil {
+		return err
+	}
+	if err := ensureTokenSecrets(ctx, bp, out); err != nil {
 		return err
 	}
 	for _, o := range objs {
@@ -281,8 +295,12 @@ func runBlueprintDeploy(cmd *cobra.Command, args []string) error {
 			if cur.GetLabels()[blueprint.LabelBlueprint] != bp.Name {
 				return fmt.Errorf("%s/%s already exists and wasn't created by blueprint %s: not touching it (rename it in the blueprint)", o.Kind(), o.Name(), bp.Name)
 			}
-			// Keep fields the operator and promote own: status, and the
-			// autonomy evidence on the Agent.
+			// Keep what others own: status, the autonomy evidence on the
+			// Agent, and the tools approved on a Skill.
+			keepApprovedTools(cur.Object, u.Object)
+			if keepSuspended(cur.Object, u.Object) {
+				fmt.Fprintf(out, "  ! %s/%s is suspended and stays stopped (bairav agent resume %s -n %s)\n", o.Kind(), o.Name(), o.Name(), bp.Spec.Namespace)
+			}
 			cur.Object["spec"] = u.Object["spec"]
 			labels := cur.GetLabels()
 			if labels == nil {
@@ -320,4 +338,67 @@ func runBlueprintDeploy(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(tw, "  review it:\tbairav agent report %s -n %s\n", ag.Name, bp.Spec.Namespace)
 	return tw.Flush()
+}
+
+// ensureTokenSecrets creates the blueprint's token Secrets that don't exist
+// yet, each with its own random token. An existing Secret is never changed;
+// one without the expected key is an error, because the Pods that need it
+// would only sit there not starting.
+func ensureTokenSecrets(ctx context.Context, bp *blueprint.Blueprint, out io.Writer) error {
+	refs := bp.TokenSecrets()
+	if len(refs) == 0 {
+		return nil
+	}
+	cs, err := k8sclient.NewClientset()
+	if err != nil {
+		return err
+	}
+	api := cs.CoreV1().Secrets(bp.Spec.Namespace)
+	for _, r := range refs {
+		sec, err := api.Get(ctx, r.Name, metav1.GetOptions{})
+		if err == nil {
+			if len(sec.Data[r.Key]) == 0 {
+				return fmt.Errorf("the Secret %s/%s exists but has no key %q: add it, or name another Secret in the blueprint", bp.Spec.Namespace, r.Name, r.Key)
+			}
+			continue
+		}
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("read Secret %s/%s: %w", bp.Spec.Namespace, r.Name, err)
+		}
+		tok := make([]byte, 32)
+		if _, err := rand.Read(tok); err != nil {
+			return err
+		}
+		_, err = api.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: r.Name, Namespace: bp.Spec.Namespace, Labels: map[string]string{blueprint.LabelBlueprint: bp.Name}},
+			StringData: map[string]string{r.Key: hex.EncodeToString(tok)},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return fmt.Errorf("create Secret %s/%s: %w", bp.Spec.Namespace, r.Name, err)
+		}
+		fmt.Fprintf(out, "  ✓ created Secret/%s (random token)\n", r.Name)
+	}
+	return nil
+}
+
+// keepSuspended carries spec.suspend over from the live object, so a deploy
+// doesn't restart an agent someone stopped. It reports whether it did.
+func keepSuspended(live, next map[string]interface{}) bool {
+	old, _ := live["spec"].(map[string]interface{})
+	spec, _ := next["spec"].(map[string]interface{})
+	if on, _ := old["suspend"].(bool); !on || spec == nil {
+		return false
+	}
+	spec["suspend"] = true
+	return true
+}
+
+// keepApprovedTools copies spec.toolsPin (set by `bairav skill approve`)
+// from the live object unless the new one has its own.
+func keepApprovedTools(live, next map[string]interface{}) {
+	old, _ := live["spec"].(map[string]interface{})
+	spec, _ := next["spec"].(map[string]interface{})
+	if pin, ok := old["toolsPin"]; ok && spec != nil && spec["toolsPin"] == nil {
+		spec["toolsPin"] = pin
+	}
 }

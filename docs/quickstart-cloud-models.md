@@ -19,7 +19,8 @@ Instead of a model server, the Model runs one small container: `bairav dlp serve
 - **Pins the model.** Callers can't switch to a pricier model, and swapping models is a server-side change.
 - **Allows inference paths only.** `/chat/completions`, `/completions`, `/embeddings`, `/responses`, `/messages`. Anything else (files, fine-tuning, batches, admin) gets a 404. `GET /v1/models` lists only the pinned model.
 - **Fails closed.** A body it can't parse is refused, not forwarded.
-- **Caller tokens (optional).** Set `BAIRAV_DLP_CLIENT_TOKENS` (or `BAIRAV_DLP_CLIENT_TOKENS_FILE`) and callers must send `Authorization: Bearer <token>` or `X-Api-Key: <token>`; anything else gets 401. The operator doesn't mint per-Agent tokens yet (planned, see the roadmap). Until then, on Kubernetes, anything that can reach the gateway Service can use the provider key, so restrict who can reach it.
+- **Access token (Kubernetes, recommended).** `--access-secret NAME:KEY` makes the gateway answer only the DLP sidecars of agents that reference the Model, or clients that send the token. Without it, anything that can reach the gateway Service can use the provider key. See [Running in production](production.md#agents-owner-goal-risk-autonomy).
+- **Caller tokens (Docker and standalone).** Set `BAIRAV_DLP_CLIENT_TOKENS` (or `BAIRAV_DLP_CLIENT_TOKENS_FILE`) and callers must send `Authorization: Bearer <token>` or `X-Api-Key: <token>`; anything else gets 401.
 - **Loopback by default.** On docker the gateway port is published on `127.0.0.1` only. `BAIRAV_PUBLISH_ADDR=0.0.0.0` opts in to LAN access.
 
 ## Docker

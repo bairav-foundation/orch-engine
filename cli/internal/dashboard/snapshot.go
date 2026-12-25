@@ -58,6 +58,13 @@ type AgentNode struct {
 	DLPPolicy   string   `json:"dlpPolicy,omitempty"`
 	Message     string   `json:"message,omitempty"` // why it's waiting / degraded
 	Endpoint    string   `json:"endpoint,omitempty"`
+
+	Owner        string   `json:"owner,omitempty"`
+	Autonomy     string   `json:"autonomy,omitempty"`     // the level it runs at
+	Declared     string   `json:"declared,omitempty"`     // spec.autonomy, when it's held below that
+	AutonomyNote string   `json:"autonomyNote,omitempty"` // what the level means, or why it's held
+	Rules        []string `json:"rules,omitempty"`        // spec.tools, one line per rule
+	Limits       string   `json:"limits,omitempty"`       // budget and cut-off
 }
 
 // PolicyNode is a DLPPolicy.
@@ -80,8 +87,11 @@ type GrantNode struct {
 	To        []string `json:"to"` // "Model/qwen", "Skill/*"
 }
 
-// AuditEvent is one DLP decision, from a sidecar's JSONL audit stream.
+// AuditEvent is one record of an agent's sidecars: a DLP decision on a model
+// call, or (Kind set) something that happened to a tool call.
 type AuditEvent struct {
+	Kind           string   `json:"kind,omitempty"` // an activity.Event kind: called, refused, held, ...
+	Text           string   `json:"text,omitempty"`
 	Time           string   `json:"time"`
 	Namespace      string   `json:"namespace"`
 	Agent          string   `json:"agent"`

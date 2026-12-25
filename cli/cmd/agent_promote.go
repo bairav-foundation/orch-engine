@@ -53,6 +53,9 @@ type promoteEvidence struct {
 	At       string   `json:"at"`
 	Report   string   `json:"report"`
 	By       string   `json:"by,omitempty"`
+	Image    string   `json:"image"`
+	Models   []string `json:"models"`
+	Skills   []string `json:"skills"`
 }
 
 var agentPromoteCmd = &cobra.Command{
@@ -61,8 +64,10 @@ var agentPromoteCmd = &cobra.Command{
 	Long: `Runs eval suites against the agent (the built-in security suite unless you
 name others) with every case repeated k times, and raises spec.autonomy only
 if every case passed every time (pass^k = 100%). The evidence (suites, k,
-score, time and a SHA-256 of the full report) is recorded on the Agent, and
-the operator holds any declared level without passing evidence at L0.
+score, time and a SHA-256 of the full report) is recorded on the Agent with
+its image, models and Skills. The operator holds any declared level without
+passing evidence at L0, and an agent whose image, models or Skills change
+after promotion goes back to L0 until it's promoted again.
 
 Default k by level: L1 3, L2 5, L3 10. Lowering to L0 needs no evidence.
 
@@ -123,6 +128,9 @@ func runAgentPromote(cmd *cobra.Command, args []string) error {
 	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &a); err != nil {
 		return fmt.Errorf("get agent %s/%s: %w", ns, name, err)
 	}
+	if a.Spec.Suspend && level != orchv1alpha1.AutonomyL0 {
+		return fmt.Errorf("agent %s/%s is suspended, so it can't be tested: bairav agent resume %s -n %s", ns, name, name, ns)
+	}
 
 	if level == orchv1alpha1.AutonomyL0 {
 		if dryRun {
@@ -157,7 +165,7 @@ func runAgentPromote(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	endpoint, _ := cmd.Flags().GetString("endpoint")
-	post, target := k8sServicePoster(ns, name), fmt.Sprintf("agent %s/%s (via the API server)", ns, name)
+	post, target := k8sServicePoster(ns, name, ""), fmt.Sprintf("agent %s/%s (via the API server)", ns, name)
 	if endpoint != "" {
 		post, target = eval.HTTPPoster(endpoint, evalAPIKey(), &http.Client{Timeout: 10 * time.Minute}), endpoint
 	}
@@ -191,8 +199,9 @@ func runAgentPromote(cmd *cobra.Command, args []string) error {
 	ev := promoteEvidence{
 		Level: string(level), Suites: suiteRefs, K: k, Pass: pass,
 		At: time.Now().UTC().Format(time.RFC3339), Report: "sha256:" + hex.EncodeToString(sum[:]),
-		By: k8sclient.CurrentContext(),
+		By: k8sclient.CurrentContext(), Image: a.Spec.Image,
 	}
+	ev.Models, ev.Skills = a.Dependencies()
 	if total > 0 {
 		ev.PassAllK = allK / float64(total)
 	}

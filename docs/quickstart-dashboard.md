@@ -12,7 +12,8 @@ bairav dashboard
 
 - **Graph.** Models on the left, Agents in the middle, Skills on the right. A solid edge means the ref is bound; a dashed red edge means it's declared but not resolved (missing, pending, or no AccessGrant). 🛡 marks an Agent with a DLP sidecar; ⇄ marks a cross-namespace ref. Click any node for its details. Waiting Agents show the exact reason, including the `bairav grant ...` command when a grant is missing.
 - **Stats.** Counts and how many of each are ready, how many Agents are DLP-protected, and how many DLP events were redacted or blocked.
-- **DLP activity.** The latest decisions from every DLP sidecar (prompt-side and response-side labels, action, latency). Read from the sidecars' audit stream on each refresh.
+- **Activity.** The latest DLP decisions (prompt-side and response-side labels, action), and what agents did with their tools: calls that ran, were refused, wait for a person, and who decided. Read from the sidecars' audit logs on each refresh.
+- **Agents.** Click one for its owner, autonomy level and what that means, tool rules and limits.
 - **Tables.** Agents, Models, Skills, DLP policies and AccessGrants, with the same data as `bairav ps` / `bairav grants`.
 
 The page refreshes every 3 seconds. A missing cluster or docker daemon shows up as a warning on the page, not an error.
@@ -32,7 +33,7 @@ bairav dashboard --demo                 # scripted walkthrough, no cluster neede
 bairav dashboard --export-demo ./site   # writes ./site/index.html: one self-contained file
 ```
 
-The demo plays nine captioned steps: a model is deployed, Skills are added, an Agent waits for an AccessGrant and then binds, DLP redacts and blocks. It uses the same UI with recorded data. The exported file is what `bairavs.com/orch-engine/demo` hosts, and it's the backdrop for the demo video.
+The demo plays captioned steps: a model is deployed, Skills are added, an Agent waits for an AccessGrant and then binds, DLP redacts and blocks, an upgrade is rolled back, and an agent earns autonomy, asks before a refund and is stopped. It uses the same UI with recorded data. The exported file is what `bairavs.com/orch-engine/demo` hosts, and it's the backdrop for the demo video.
 
 To change the story, edit `scripts/gen-dashboard-demo.py` and run it. It rewrites `cli/internal/dashboard/assets/demo.json`, which is embedded at build time.
 
@@ -47,6 +48,6 @@ To change the story, edit `scripts/gen-dashboard-demo.py` and run it. It rewrite
 
 ## Not yet
 
-- Actions (deploy / grant / undeploy buttons). The dashboard is read-only on purpose until the read view has been used in anger.
+- Actions (deploy, grant, approve, suspend buttons). The dashboard is read-only on purpose until the read view has been used in anger.
 - DLP activity for docker-target Agents. Use `docker logs -f bairav-agent-<name>-dlp-<model>`.
 - An in-cluster, shareable dashboard (that needs auth and RBAC); it's planned.

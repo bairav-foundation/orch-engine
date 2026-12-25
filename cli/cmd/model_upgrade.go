@@ -37,6 +37,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/bairav-foundation/orch-engine/cli/internal/compose"
+	"github.com/bairav-foundation/orch-engine/cli/internal/dlp"
 	"github.com/bairav-foundation/orch-engine/cli/internal/eval"
 	"github.com/bairav-foundation/orch-engine/cli/internal/k8sclient"
 	orchv1alpha1 "github.com/bairav-foundation/orch-engine/operator/api/v1alpha1"
@@ -258,6 +259,10 @@ func upgradeK8s(ctx context.Context, cmd *cobra.Command, o upgradeOpts) error {
 	}
 	fmt.Fprintln(out)
 
+	token, err := modelToken(ctx, c, key) // before anything changes: the smoke test needs it
+	if err != nil {
+		return err
+	}
 	record := map[string]string{
 		annPrevRepo: cur.Repo, annPrevFile: cur.File, annPrevSpec: cur.encode(),
 		annUpgradedAt: time.Now().UTC().Format(time.RFC3339),
@@ -270,10 +275,10 @@ func upgradeK8s(ctx context.Context, cmd *cobra.Command, o upgradeOpts) error {
 	failure := waitServed(ctx, c, key, target.Repo, target.File, o.timeout, out)
 	if failure == nil && o.smoke {
 		fmt.Fprintln(out, "Smoke test through the model's Service ...")
-		failure = smokeK8s(ctx, o.namespace, o.name, o.prompt, out)
+		failure = smokeK8s(ctx, o.namespace, o.name, o.prompt, token, out)
 	}
 	if failure == nil && o.evalSuite != nil {
-		failure = evalGate(ctx, o.evalSuite, k8sServicePoster(o.namespace, o.name), o.namespace+"/"+o.name, out)
+		failure = evalGate(ctx, o.evalSuite, k8sServicePoster(o.namespace, o.name, token), o.namespace+"/"+o.name, out)
 	}
 	if failure == nil {
 		fmt.Fprintf(out, "\n✓ %s/%s now serves %s. Agents were not restarted; their endpoint is unchanged.\n", o.namespace, o.name, to)
@@ -472,9 +477,30 @@ func podProblem(pods []corev1.Pod) podIssue {
 	return podIssue{}
 }
 
+// modelToken reads a Model's access token, "" when it has none.
+func modelToken(ctx context.Context, c ctrlclient.Client, key types.NamespacedName) (string, error) {
+	var m orchv1alpha1.Model
+	if err := c.Get(ctx, key, &m); err != nil {
+		return "", fmt.Errorf("get model: %w", err)
+	}
+	ref := m.Spec.AccessTokenSecretRef
+	if ref == nil {
+		return "", nil
+	}
+	cs, err := k8sclient.NewClientset()
+	if err != nil {
+		return "", err
+	}
+	sec, err := cs.CoreV1().Secrets(key.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("read the model's access token from Secret %s/%s: %w", key.Namespace, ref.Name, err)
+	}
+	return strings.TrimSpace(string(sec.Data[ref.Key])), nil
+}
+
 // smokeK8s sends one chat completion through the API server's service
 // proxy, so it works from a laptop without port-forwarding.
-func smokeK8s(ctx context.Context, ns, name, prompt string, out io.Writer) error {
+func smokeK8s(ctx context.Context, ns, name, prompt, token string, out io.Writer) error {
 	cs, err := k8sclient.NewClientset()
 	if err != nil {
 		return err
@@ -487,7 +513,7 @@ func smokeK8s(ctx context.Context, ns, name, prompt string, out io.Writer) error
 	defer cancel()
 	raw, err := cs.CoreV1().RESTClient().Post().
 		AbsPath("/api/v1/namespaces", ns, "services", name+":http", "proxy", "v1", "chat", "completions").
-		SetHeader("Content-Type", "application/json").Body(body).DoRaw(sctx)
+		SetHeader("Content-Type", "application/json").SetHeader(dlp.ModelTokenHeader, token).Body(body).DoRaw(sctx)
 	if err != nil {
 		return fmt.Errorf("smoke prompt: %w", err)
 	}
@@ -497,7 +523,7 @@ func smokeK8s(ctx context.Context, ns, name, prompt string, out io.Writer) error
 // k8sServicePoster sends eval requests through the API server's service
 // proxy, like smokeK8s. Non-2xx answers (a DLP 403, say) come back as a
 // status, not an error, so the suite can judge them.
-func k8sServicePoster(ns, name string) eval.Poster {
+func k8sServicePoster(ns, name, token string) eval.Poster {
 	return func(ctx context.Context, body []byte) (int, []byte, error) {
 		cs, err := k8sclient.NewClientset()
 		if err != nil {
@@ -505,7 +531,7 @@ func k8sServicePoster(ns, name string) eval.Poster {
 		}
 		res := cs.CoreV1().RESTClient().Post().
 			AbsPath("/api/v1/namespaces", ns, "services", name+":http", "proxy", "v1", "chat", "completions").
-			SetHeader("Content-Type", "application/json").Body(body).Do(ctx)
+			SetHeader("Content-Type", "application/json").SetHeader(dlp.ModelTokenHeader, token).Body(body).Do(ctx)
 		var code int
 		res.StatusCode(&code)
 		raw, err := res.Raw()

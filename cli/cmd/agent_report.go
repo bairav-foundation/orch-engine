@@ -78,7 +78,7 @@ func runAgentReport(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("get agent %s/%s: %w", ns, args[0], err)
 	}
 	in := report.Input{
-		Namespace: a.Namespace, Name: a.Name, Image: a.Spec.Image, Phase: string(a.Status.Phase),
+		Namespace: a.Namespace, Name: a.Name, Image: a.Spec.Image, Phase: string(a.Status.Phase), Suspended: a.Spec.Suspend,
 		Owner: a.Spec.Owner, Goal: a.Spec.Goal, RiskTier: string(a.Spec.RiskTier),
 		Autonomy: string(a.Spec.Autonomy), EffectiveAutonomy: string(a.Status.Autonomy),
 		Blueprint: a.Labels[blueprintLabel], BlueprintSource: a.Annotations["orch.bairavs.com/blueprint-source"],
@@ -129,6 +129,13 @@ func runAgentReport(cmd *cobra.Command, args []string) error {
 		return ref.Name
 	}
 	in.AgentDLP = addPolicy(a.Namespace, a.Spec.DLPRef)
+	if ap := a.Spec.Approvals; ap != nil && ap.ApproverSecretRef != nil {
+		in.ApproverSecret = ap.ApproverSecretRef.Name
+	}
+	in.MaxRefusals, in.OnInjection = int(a.Spec.MaxRefusals), a.Spec.OnInjection
+	if b := a.Spec.Budget; b != nil {
+		in.BudgetRPM, in.BudgetTokens = int(b.RequestsPerMinute), b.TokensPerDay
+	}
 
 	for _, ref := range a.Spec.ModelRefs {
 		mns := refNamespace(ref, a.Namespace)
@@ -144,6 +151,7 @@ func runAgentReport(cmd *cobra.Command, args []string) error {
 			m.Provider, m.Repo, m.File = obj.Spec.Provider, obj.Spec.Repo, obj.Spec.File
 			m.Revision, m.SHA256 = obj.Spec.Revision, obj.Spec.SHA256
 			m.DLP = addPolicy(mns, obj.Spec.DLPRef)
+			m.AccessToken = obj.Spec.AccessTokenSecretRef != nil
 		}
 		in.Models = append(in.Models, m)
 	}
@@ -160,6 +168,10 @@ func runAgentReport(cmd *cobra.Command, args []string) error {
 			s.Found, s.Phase = true, string(obj.Status.Phase)
 			s.Image, s.URL, s.PinnedTools = obj.Spec.Image, obj.Spec.URL, len(obj.Spec.ToolsPin)
 			s.DLP = addPolicy(sns, obj.Spec.DLPRef)
+			s.AccessToken = obj.Spec.AccessTokenSecretRef != nil
+		}
+		if r := a.ToolRules(ref.Name); r != nil {
+			s.AllowTools, s.ApproveTools, s.DenyTools, s.OutsideTools = r.Allow, r.Approve, r.Deny, r.Outside
 		}
 		in.Skills = append(in.Skills, s)
 	}

@@ -54,6 +54,9 @@ spec:
               type: object
               required:
                 - repo
+              x-kubernetes-validations:
+                - rule: "!has(self.accessTokenSecretRef) || has(self.dlpRef) || (has(self.provider) && self.provider != 'local')"
+                  message: accessTokenSecretRef is checked by the DLP proxy, so a local model needs dlpRef too
               properties:
                 repo:
                   type: string
@@ -158,6 +161,21 @@ spec:
                   enum: [Surge, Recreate]
                   default: Surge
                   description: How spec changes roll out. Surge = new pod Ready before old goes (zero downtime, 2x memory). Recreate = old pod stops first (brief downtime).
+                accessTokenSecretRef:
+                  type: object
+                  description: |
+                    When set, the Model's proxy refuses requests without this token, and only
+                    the DLP sidecars of agents that reference the Model get it, never the
+                    agents. Needs dlpRef or a cloud provider. An agent in another namespace
+                    needs the same Secret in its own namespace.
+                  required: [key]
+                  properties:
+                    name:
+                      type: string
+                    key:
+                      type: string
+                    optional:
+                      type: boolean
                 dlpRef:
                   type: object
                   description: DLPPolicy (same namespace) enforced inside this Model's Pod. The serving container binds to 127.0.0.1 and the DLP proxy takes the Service port, so all callers go through DLP. Local models only.

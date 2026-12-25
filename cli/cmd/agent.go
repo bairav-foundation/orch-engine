@@ -88,7 +88,16 @@ func init() {
 	agentDeployCmd.Flags().String("owner", "", "k8s target: who answers for this agent (team, person, on-call alias)")
 	agentDeployCmd.Flags().String("goal", "", "k8s target: what the agent is for, in a sentence")
 	agentDeployCmd.Flags().String("risk", "", "k8s target: risk tier: low | medium | high")
-	agentDeployCmd.Flags().String("autonomy", "", "k8s target: L0 (suggest, read-only tools) | L1 (act with approval) | L2 (act, reviewed after) | L3 (unattended within budget). L0 is enforced (read-only tools only); above L0 needs `bairav agent promote`. Unset = not managed")
+	agentDeployCmd.Flags().String("autonomy", "", "k8s target: L0 (suggest, read-only tools) | L1 (act with approval) | L2 (act, reviewed after) | L3 (unattended within budget). L0 is enforced (read-only tools only); above L0 needs 'bairav agent promote'. Unset = not managed")
+	agentDeployCmd.Flags().String("approver-secret", "",
+		"k8s target: Secret holding the approver token, as NAME:KEY; who can read it can approve an L1 agent's tool calls")
+	agentDeployCmd.Flags().Duration("approval-timeout", 0,
+		"k8s target: how long an L1 tool call waits for a person (default 2m); no answer means no")
+	addToolRuleFlags(agentDeployCmd)
+	agentDeployCmd.Flags().Int32("budget-rpm", 0,
+		"k8s target: at most this many model requests a minute, per model; needs --dlp-policy (0 removes the limit)")
+	agentDeployCmd.Flags().Int64("budget-tokens-per-day", 0,
+		"k8s target: at most this many tokens a day, per model; needs --dlp-policy (0 removes the limit)")
 	agentDeployCmd.Flags().Int("port", 8000,
 		"port the agent's HTTP endpoint listens on inside the container")
 	agentDeployCmd.Flags().String("health-path", "/health",
@@ -232,6 +241,12 @@ func runAgentDeploy(cmd *cobra.Command, args []string) error {
 	err = c.Get(ctx, key, &existing)
 	switch {
 	case apierrors.IsNotFound(err):
+		if err := checkBudget(desired.Spec); err != nil {
+			return err
+		}
+		if err := toolRulesFromFlags(cmd, &desired.Spec, orchv1alpha1.AgentSpec{}); err != nil {
+			return err
+		}
 		fmt.Fprintf(out, "Creating Agent %s/%s ...\n", namespace, name)
 		if err := c.Create(ctx, desired); err != nil {
 			return fmt.Errorf("create agent: %w", err)
@@ -243,12 +258,22 @@ func runAgentDeploy(cmd *cobra.Command, args []string) error {
 			desired.Spec.Egress = existing.Spec.Egress // a redeploy doesn't silently reopen egress
 			fmt.Fprintln(out, "Egress:     keeping restricted (pass --egress open to remove)")
 		}
-		keepAgentSpecFields(cmd, &desired.Spec, existing.Spec) // a redeploy doesn't wipe owner, goal, risk or autonomy
+		keepAgentSpecFields(cmd, &desired.Spec, existing.Spec) // a redeploy doesn't wipe owner, autonomy, DLP, approvals or budget
+		if err := checkBudget(desired.Spec); err != nil {
+			return err
+		}
+		if err := toolRulesFromFlags(cmd, &desired.Spec, existing.Spec); err != nil {
+			return err
+		}
 		existing.Spec = desired.Spec
 		if err := c.Update(ctx, &existing); err != nil {
 			return fmt.Errorf("update agent: %w", err)
 		}
 		fmt.Fprintln(out, "✓ Updated")
+		if existing.Spec.Suspend {
+			fmt.Fprintf(out, "It's suspended and stays stopped. Start it: bairav agent resume %s -n %s\n", name, namespace)
+			return nil
+		}
 	default:
 		return fmt.Errorf("get agent: %w", err)
 	}
@@ -594,6 +619,37 @@ func applyAgentSpecFlags(cmd *cobra.Command, spec *orchv1alpha1.AgentSpec) error
 	default:
 		return fmt.Errorf("--autonomy %q: use L0, L1, L2 or L3", auto)
 	}
+	if v, _ := cmd.Flags().GetString("approver-secret"); v != "" {
+		name, key, ok := strings.Cut(v, ":")
+		if !ok || name == "" || key == "" {
+			return fmt.Errorf("--approver-secret wants NAME:KEY, got %q", v)
+		}
+		spec.Approvals = &orchv1alpha1.AgentApprovals{ApproverSecretRef: &orchv1alpha1.SecretKeyRef{Name: name, Key: key}}
+	}
+	if d, _ := cmd.Flags().GetDuration("approval-timeout"); d < 0 {
+		return fmt.Errorf("--approval-timeout can't be negative")
+	} else if d > 0 {
+		if spec.Approvals == nil {
+			spec.Approvals = &orchv1alpha1.AgentApprovals{}
+		}
+		spec.Approvals.Timeout = fmt.Sprintf("%ds", max(1, int(d.Seconds())))
+	}
+	rpm, _ := cmd.Flags().GetInt32("budget-rpm")
+	tpd, _ := cmd.Flags().GetInt64("budget-tokens-per-day")
+	if rpm < 0 || tpd < 0 {
+		return fmt.Errorf("--budget-rpm and --budget-tokens-per-day can't be negative")
+	}
+	if rpm > 0 || tpd > 0 {
+		spec.Budget = &orchv1alpha1.AgentBudget{RequestsPerMinute: rpm, TokensPerDay: tpd}
+	}
+	return nil
+}
+
+// checkBudget refuses a budget nothing would enforce.
+func checkBudget(spec orchv1alpha1.AgentSpec) error {
+	if spec.Budget != nil && spec.DLPRef == nil {
+		return fmt.Errorf("a budget is enforced by the agent's DLP sidecars: pass --dlp-policy NAME too (or --budget-rpm 0 --budget-tokens-per-day 0 to drop the budget)")
+	}
 	return nil
 }
 
@@ -610,5 +666,35 @@ func keepAgentSpecFields(cmd *cobra.Command, spec *orchv1alpha1.AgentSpec, old o
 	}
 	if !cmd.Flags().Changed("autonomy") {
 		spec.Autonomy = old.Autonomy
+	}
+	spec.Suspend = old.Suspend // only `bairav agent resume` starts it again
+	// Limits are only lifted on purpose: --dlp-policy "" and --budget-* 0.
+	if !cmd.Flags().Changed("dlp-policy") {
+		spec.DLPRef = old.DLPRef
+	}
+	if old.Approvals != nil {
+		ap := *old.Approvals
+		if spec.Approvals != nil {
+			if spec.Approvals.ApproverSecretRef != nil {
+				ap.ApproverSecretRef = spec.Approvals.ApproverSecretRef
+			}
+			if spec.Approvals.Timeout != "" {
+				ap.Timeout = spec.Approvals.Timeout
+			}
+		}
+		spec.Approvals = &ap
+	}
+	if old.Budget != nil {
+		b := *old.Budget
+		if cmd.Flags().Changed("budget-rpm") {
+			b.RequestsPerMinute, _ = cmd.Flags().GetInt32("budget-rpm")
+		}
+		if cmd.Flags().Changed("budget-tokens-per-day") {
+			b.TokensPerDay, _ = cmd.Flags().GetInt64("budget-tokens-per-day")
+		}
+		spec.Budget = &b
+		if b.RequestsPerMinute == 0 && b.TokensPerDay == 0 {
+			spec.Budget = nil
+		}
 	}
 }

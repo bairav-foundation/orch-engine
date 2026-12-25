@@ -135,7 +135,24 @@ type Config struct {
 	// Metrics, when set, counts every decision (served on /metrics by the
 	// CLI's metrics listener).
 	Metrics *Metrics
+
+	// Budget, when set, limits requests per minute and tokens per day
+	// (autonomy L3: unattended, within a budget). Over it: HTTP 429.
+	Budget *Budget
+
+	// RequireToken is set on a Model's own proxy: inference requests need
+	// this access token, in ModelTokenHeader or as a bearer token.
+	RequireToken string
+	// SendToken is set on an agent's DLP sidecar: the access token it
+	// presents to the model, along with AgentID ("namespace/name").
+	SendToken string
+	AgentID   string
 }
+
+// ModelTokenHeader carries a Model's access token from an agent's DLP sidecar
+// to the Model's proxy. The sidecar has it; the agent doesn't, so it can't go
+// around the sidecar and its budget.
+const ModelTokenHeader = "X-Bairav-Model-Token" //nolint:gosec // a header name
 
 // DefaultMaxBodyBytes bounds request bodies. 16 MiB leaves room for base64
 // images in vision prompts; peak memory per request is a few times this
@@ -161,6 +178,15 @@ func decodeJSON(body []byte, v interface{}) error {
 // implementation.
 type AuditWriter interface {
 	Write(entry AuditEntry) error
+}
+
+// AuditApproval records a human decision on a held tool call.
+type AuditApproval struct {
+	ID     string   `json:"id"`
+	Status string   `json:"status"`
+	Tools  []string `json:"tools,omitempty"`
+	By     string   `json:"by,omitempty"`
+	Reason string   `json:"reason,omitempty"`
 }
 
 // AuditEntry is one proxy decision, serialised as one line of JSONL.
@@ -214,6 +240,17 @@ type AuditEntry struct {
 	Event        string      `json:"event,omitempty"`
 	Tools        []ToolPrint `json:"tools,omitempty"`
 	ToolProblems []string    `json:"tool_problems,omitempty"`
+	// Calls names the tools a message calls.
+	Calls []string `json:"calls,omitempty"`
+	// InjectionScore is the injection model's score of a suspicious text. The
+	// text itself isn't logged.
+	InjectionScore float64 `json:"injection_score,omitempty"`
+	// Agent is the calling agent ("namespace/name"), on a Skill or Model
+	// that requires an access token: the caller's sidecar vouches for it.
+	Agent string `json:"agent,omitempty"`
+	// Approval is set on autonomy L1 and L2 records: the held or recorded
+	// call's id, its outcome and who decided.
+	Approval *AuditApproval `json:"approval,omitempty"`
 
 	// Uninspected lists the kinds of attachment in the request that the
 	// detectors could not read (image, pdf, audio, file). Present whether
@@ -240,6 +277,7 @@ type Proxy struct {
 	client    *http.Client
 	// auditFailures counts audit records that could not be written.
 	auditFailures atomic.Int64
+	budget        *budgetState // nil = no budget
 }
 
 // NewProxy constructs a Proxy from cfg. Returns an error if Upstream is
@@ -277,7 +315,17 @@ func NewProxy(cfg Config) (*Proxy, error) {
 	if mode.reads() && cfg.OCR == nil {
 		return nil, fmt.Errorf("dlp: attachments: scan needs an OCR server (--ocr-url or BAIRAV_DLP_OCR_URL)")
 	}
+	var budget *budgetState
+	if b := cfg.Budget; b != nil && (b.RequestsPerMinute > 0 || b.TokensPerDay > 0) {
+		budget = newBudgetState(*b)
+		if cfg.Metrics != nil {
+			cfg.Metrics.mu.Lock()
+			cfg.Metrics.budget = budget
+			cfg.Metrics.mu.Unlock()
+		}
+	}
 	return &Proxy{
+		budget:    budget,
 		cfg:       cfg,
 		upstream:  u,
 		detectors: detectors,
@@ -310,6 +358,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"bairav: missing or invalid token (Authorization: Bearer <token>)")
 		return
 	}
+	agent := ""
+	if p.cfg.RequireToken != "" {
+		if !p.hasModelToken(r) {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized",
+				"bairav: this model needs an access token; agents reach it through their DLP sidecar (the BAIRAV_MODEL_*_ENDPOINT the operator gave the agent)")
+			p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
+				Action: ActionBlock, Event: "model_caller_refused"})
+			return
+		}
+		if agent = r.Header.Get(AgentHeader); len(agent) > 256 {
+			agent = agent[:256]
+		}
+	}
 	if p.cfg.AuditRequired && p.auditFailures.Load() > 0 {
 		writeJSONError(w, http.StatusServiceUnavailable, "audit_unavailable",
 			"bairav: audit log is failing and audit is required; refusing requests")
@@ -328,6 +389,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "path_not_inspected",
 				fmt.Sprintf("bairav DLP: %s %s is not an inspected inference path", r.Method, r.URL.Path))
 			return
+		}
+		// Over budget: refused before it costs anything.
+		if p.budget != nil {
+			if ok, limit, retry := p.budget.allow(); !ok {
+				p.budget.refuse(w, limit, retry)
+				p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
+					Action: ActionBlock, Event: "budget_exceeded", ToolProblems: []string{limit}})
+				return
+			}
 		}
 	}
 
@@ -410,6 +480,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Scanned:      scanned,
 		ImageLabels:  imageLabels,
 		Redacted:     redactedKinds,
+		Agent:        agent,
 	}
 
 	// attachments: redact couldn't black out a hit (a PDF, a format it
@@ -642,6 +713,11 @@ func imageHitsBlock(hits []Hit, global Action) bool {
 // forward sends the (possibly rewritten) body to the upstream and streams
 // the response back to the client. Writes the audit entry on completion.
 func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, body []byte, entry *AuditEntry, started time.Time) {
+	hideUsage := false
+	countTokens := p.budget != nil && r.Method == http.MethodPost && isInferencePath(r.URL.Path)
+	if countTokens && p.budget.b.TokensPerDay > 0 {
+		body, hideUsage = askForUsage(r.URL.Path, body)
+	}
 	target := *p.upstream
 	// Strip our own /v1 prefix duplication if both upstream and incoming have it.
 	target.Path = singleJoin(target.Path, r.URL.Path)
@@ -663,6 +739,13 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, body []byte, ent
 	// caller's "Accept-Encoding: gzip" would otherwise hand us a gzipped
 	// body that response-side inspection can't read (silent DLP bypass).
 	req.Header.Del("Accept-Encoding")
+	// Ours, never the caller's.
+	req.Header.Del(ModelTokenHeader)
+	req.Header.Del(AgentHeader)
+	if p.cfg.SendToken != "" {
+		req.Header.Set(ModelTokenHeader, p.cfg.SendToken)
+		req.Header.Set(AgentHeader, p.cfg.AgentID)
+	}
 	p.applyProviderAuth(req.Header, r.URL.Path)
 	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Length", fmt.Sprintf("%d", len(body)))
@@ -673,6 +756,9 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, body []byte, ent
 		entry.LatencyMS = time.Since(started).Milliseconds()
 		p.writeAudit(*entry)
 		return
+	}
+	if countTokens {
+		resp.Body = p.budget.meter(resp, body, hideUsage)
 	}
 	defer resp.Body.Close()
 	if p.gatewayMode() {
@@ -954,6 +1040,15 @@ func (p *Proxy) serveHealth(w http.ResponseWriter) {
 		return
 	}
 	fmt.Fprintf(w, `{"status":"ok","audit_failures":%d}`, n)
+}
+
+// hasModelToken checks a caller for the Model's access token. A bearer token
+// works too, for clients that aren't agents.
+func (p *Proxy) hasModelToken(r *http.Request) bool {
+	want := []byte(p.cfg.RequireToken)
+	own := subtle.ConstantTimeCompare([]byte(r.Header.Get(ModelTokenHeader)), want)
+	bearer := subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")), want)
+	return own|bearer == 1
 }
 
 // authorized checks the caller's token when ClientTokens is configured.

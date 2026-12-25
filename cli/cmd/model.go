@@ -113,6 +113,8 @@ func init() {
 	modelDeployCmd.Flags().String("dlp-policy", "",
 		"path to a YAML DLP policy file (mounted read-only into the DLP container; used only when --dlp is set)")
 
+	modelDeployCmd.Flags().String("access-secret", "",
+		"k8s target: Secret holding an access token, as NAME:KEY; the model then only answers its agents' DLP sidecars, or callers with the token (needs --dlp-ref, or a cloud provider)")
 	modelDeployCmd.Flags().String("dlp-ref", "",
 		"name of a DLPPolicy (same namespace) to enforce inside the Model Pod; the model is then reachable only through DLP. "+
 			"Kept on later deploys unless you pass --dlp-ref \"\" (k8s target only)")
@@ -704,6 +706,10 @@ func runModelDeploy(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if flagChanged(cmd, "access-secret") && target != "k8s" {
+		return fmt.Errorf("--access-secret is for --target k8s (docker: ports are published on 127.0.0.1 only)")
+	}
+
 	switch target {
 	case "docker":
 		dlpOn, _ := cmd.Flags().GetBool("dlp")
@@ -852,6 +858,12 @@ func deployToK8s(ctx context.Context, cmd *cobra.Command, name, namespace, repo,
 			return err
 		}
 	}
+	if flagChanged(cmd, "access-secret") {
+		v, _ := cmd.Flags().GetString("access-secret")
+		if desired.Spec.AccessTokenSecretRef, err = secretKeyFlag("--access-secret", v); err != nil {
+			return err
+		}
+	}
 
 	var existing orchv1alpha1.Model
 	key := types.NamespacedName{Name: name, Namespace: namespace}
@@ -870,6 +882,10 @@ func deployToK8s(ctx context.Context, cmd *cobra.Command, name, namespace, repo,
 		if desired.Spec.DLPRef == nil && existing.Spec.DLPRef != nil && !flagChanged(cmd, "dlp-ref") {
 			desired.Spec.DLPRef = existing.Spec.DLPRef
 			fmt.Fprintf(out, "Keeping DLPPolicy %s (pass --dlp-ref \"\" to remove it)\n", existing.Spec.DLPRef.Name)
+		}
+		if existing.Spec.AccessTokenSecretRef != nil && !flagChanged(cmd, "access-secret") {
+			desired.Spec.AccessTokenSecretRef = existing.Spec.AccessTokenSecretRef
+			fmt.Fprintln(out, "Keeping the access token (pass --access-secret \"\" to remove it)")
 		}
 		// Same for the backend: a plain redeploy of a vLLM model stays on vLLM.
 		if !flagChanged(cmd, "backend") && existing.Spec.Backend == orchv1alpha1.ModelBackendVLLM && !desired.Spec.IsCloud() {

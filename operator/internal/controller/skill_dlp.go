@@ -79,6 +79,8 @@ func validateSkill(s *orchv1alpha1.Skill) string {
 		return "set only one of spec.image and spec.url"
 	case s.Spec.AuthSecretRef != nil && s.Spec.URL == "":
 		return "spec.authSecretRef is only for remote (url) Skills"
+	case s.Spec.AccessTokenSecretRef != nil && s.Spec.URL == "" && s.Spec.DLPRef == nil:
+		return "spec.accessTokenSecretRef needs the MCP proxy to check it: set spec.dlpRef too"
 	}
 	if s.Spec.URL != "" {
 		u, err := url.Parse(s.Spec.URL)
@@ -158,6 +160,23 @@ func withToolPin(c *corev1.Container, s *orchv1alpha1.Skill) {
 	setEnv(c, "BAIRAV_MCP_TOOLS_PIN", string(b))
 }
 
+// withAccessToken makes the MCP proxy refuse callers without the Skill's
+// access token.
+func withAccessToken(c *corev1.Container, s *orchv1alpha1.Skill) {
+	if ref := s.Spec.AccessTokenSecretRef; ref != nil {
+		c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_SKILL_REQUIRE_TOKEN",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: requiredKey(ref)}})
+	}
+}
+
+// requiredKey is ref without "optional": a missing Secret must keep the
+// container from starting, not start it without the check.
+func requiredKey(ref *corev1.SecretKeySelector) *corev1.SecretKeySelector {
+	out := ref.DeepCopy()
+	out.Optional = nil
+	return out
+}
+
 // withSkillDLP puts the MCP-mode proxy in front of an image Skill's server.
 func withSkillDLP(d *appsv1.Deployment, pol *resolvedDLPPolicy, s *orchv1alpha1.Skill) {
 	spec := &d.Spec.Template.Spec
@@ -171,6 +190,7 @@ func withSkillDLP(d *appsv1.Deployment, pol *resolvedDLPPolicy, s *orchv1alpha1.
 	upstream := fmt.Sprintf("http://127.0.0.1:%d", skillPort(s))
 	c := mcpProxyContainer("dlp", pol, upstream, skillHealthPath(s))
 	withToolPin(&c, s)
+	withAccessToken(&c, s)
 	spec.Containers = append(spec.Containers, c)
 	addPolicyVolumeAndHash(&d.Spec.Template, pol)
 }
@@ -207,6 +227,7 @@ func buildRemoteSkillDeployment(s *orchv1alpha1.Skill, labels map[string]string,
 	// unchanged, not under the URL's path.
 	gw := mcpProxyContainer("gateway", pol, remoteOrigin(s.Spec.URL), "")
 	withToolPin(&gw, s)
+	withAccessToken(&gw, s)
 	if ref := s.Spec.AuthSecretRef; ref != nil {
 		gw.Env = append(gw.Env, corev1.EnvVar{Name: "BAIRAV_MCP_UPSTREAM_TOKEN",
 			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: ref.DeepCopy()}})

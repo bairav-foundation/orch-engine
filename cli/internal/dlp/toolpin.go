@@ -210,7 +210,7 @@ func (g *toolGuard) callProblems(msg interface{}) []string {
 	var out []string
 	for _, m := range msgs {
 		o, ok := m.(map[string]interface{})
-		if !ok || o["method"] != "tools/call" {
+		if !ok || !isToolCall(o) {
 			continue
 		}
 		params, _ := o["params"].(map[string]interface{})

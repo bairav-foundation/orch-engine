@@ -56,7 +56,9 @@ func resolveCmdTarget(cmd *cobra.Command) (string, error) {
 // k8sOnlyFlags / dockerOnlyFlags are the skill/agent flags that only mean
 // something on one target. Flags a command doesn't define are skipped.
 var (
-	k8sOnlyFlags    = []string{"namespace", "wait", "timeout", "dlp-policy", "all-namespaces"}
+	k8sOnlyFlags = []string{"namespace", "wait", "timeout", "dlp-policy", "all-namespaces",
+		"owner", "goal", "risk", "autonomy", "approver-secret", "approval-timeout", "budget-rpm", "budget-tokens-per-day",
+		"tool-allow", "tool-approve", "tool-deny", "tool-outside", "on-injection", "max-refusals"}
 	dockerOnlyFlags = []string{"host-port", "dlp", "dlp-pack", "dlp-action", "dlp-direction", "dlp-policy-file"}
 )
 

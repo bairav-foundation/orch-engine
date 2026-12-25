@@ -105,6 +105,11 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	desiredDeploy := r.buildDeployment(&m)
 	if dlp != nil {
 		withModelDLP(desiredDeploy, dlp, modelPort(&m))
+		for i := range desiredDeploy.Spec.Template.Spec.Containers {
+			if c := &desiredDeploy.Spec.Template.Spec.Containers[i]; c.Name == "dlp" {
+				withModelToken(c, &m)
+			}
+		}
 	}
 	if err := ctrl.SetControllerReference(&m, desiredDeploy, r.Scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("set deploy owner: %w", err)

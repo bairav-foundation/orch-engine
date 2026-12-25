@@ -84,6 +84,10 @@ func (in *ModelSpec) DeepCopyInto(out *ModelSpec) {
 	if in.Cloud != nil {
 		out.Cloud = in.Cloud.DeepCopy()
 	}
+	if in.AccessTokenSecretRef != nil {
+		out.AccessTokenSecretRef = new(v1core.SecretKeySelector)
+		in.AccessTokenSecretRef.DeepCopyInto(out.AccessTokenSecretRef)
+	}
 	if in.DLPRef != nil {
 		ref := *in.DLPRef
 		out.DLPRef = &ref
@@ -213,6 +217,10 @@ func (in *SkillSpec) DeepCopyInto(out *SkillSpec) {
 	if in.AuthSecretRef != nil {
 		out.AuthSecretRef = new(v1core.SecretKeySelector)
 		in.AuthSecretRef.DeepCopyInto(out.AuthSecretRef)
+	}
+	if in.AccessTokenSecretRef != nil {
+		out.AccessTokenSecretRef = new(v1core.SecretKeySelector)
+		in.AccessTokenSecretRef.DeepCopyInto(out.AccessTokenSecretRef)
 	}
 	if in.DLPRef != nil {
 		ref := *in.DLPRef
@@ -346,6 +354,15 @@ func (in *LocalObjectReference) DeepCopy() *LocalObjectReference {
 
 // DeepCopyInto for AgentSpec. Ref slices copy by value (no pointer state
 // to preserve); Env + Resources use the same shape as Skill/Model.
+func (in *AgentToolRules) DeepCopyInto(out *AgentToolRules) {
+	*out = *in
+	out.Allow = append([]string(nil), in.Allow...)
+	out.Approve = append([]string(nil), in.Approve...)
+	out.Deny = append([]string(nil), in.Deny...)
+	out.Outside = append([]string(nil), in.Outside...)
+}
+
+// DeepCopyInto copies all fields of the receiver into out.
 func (in *AgentSpec) DeepCopyInto(out *AgentSpec) {
 	*out = *in
 	out.Service = in.Service
@@ -370,6 +387,24 @@ func (in *AgentSpec) DeepCopyInto(out *AgentSpec) {
 	}
 	if in.Egress != nil {
 		out.Egress = in.Egress.DeepCopy()
+	}
+	if in.Approvals != nil {
+		ap := *in.Approvals
+		if in.Approvals.ApproverSecretRef != nil {
+			ref := *in.Approvals.ApproverSecretRef
+			ap.ApproverSecretRef = &ref
+		}
+		out.Approvals = &ap
+	}
+	if in.Budget != nil {
+		b := *in.Budget
+		out.Budget = &b
+	}
+	if in.Tools != nil {
+		out.Tools = make([]AgentToolRules, len(in.Tools))
+		for i := range in.Tools {
+			in.Tools[i].DeepCopyInto(&out.Tools[i])
+		}
 	}
 }
 

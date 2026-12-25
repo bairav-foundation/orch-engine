@@ -66,6 +66,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, fmt.Errorf("get agent: %w", err)
 	}
 
+	// 0. Suspended: stop it, whatever state its dependencies are in.
+	if a.Spec.Suspend {
+		if !a.DeletionTimestamp.IsZero() {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.reconcileSuspended(ctx, &a)
+	}
+
 	// 1. Resolve dependencies.
 	deps, err := r.resolveDeps(ctx, &a)
 	if err != nil {
@@ -168,6 +176,8 @@ type resolvedModel struct {
 	name     string
 	display  string
 	endpoint string
+	// access is the Model's access token, for this agent's DLP sidecar.
+	access *corev1.SecretKeySelector
 }
 
 type resolvedSkill struct {
@@ -175,6 +185,8 @@ type resolvedSkill struct {
 	display   string
 	endpoint  string
 	transport orchv1alpha1.SkillTransport
+	// access is the Skill's access token, for this agent's tool guard.
+	access *corev1.SecretKeySelector
 }
 
 // refNamespace is the effective namespace of a ref.
@@ -313,6 +325,8 @@ func (r *AgentReconciler) resolveDeps(ctx context.Context, a *orchv1alpha1.Agent
 	res.refProblems = append(res.refProblems, envCollisions("model", a, a.Spec.ModelRefs)...)
 	res.refProblems = append(res.refProblems, envCollisions("skill", a, a.Spec.SkillRefs)...)
 
+	res.refProblems = append(res.refProblems, unknownRuleSkills(a)...)
+
 	for _, ref := range a.Spec.ModelRefs {
 		ns, disp := refNamespace(a, ref), refDisplay(a, ref)
 		ok, err := gc.allowed(ctx, ns, a.Namespace, orchv1alpha1.AccessGrantKindModel, ref.Name)
@@ -336,7 +350,11 @@ func (r *AgentReconciler) resolveDeps(ctx context.Context, a *orchv1alpha1.Agent
 			res.pendingModels = append(res.pendingModels, disp)
 			continue
 		}
-		res.models = append(res.models, resolvedModel{name: ref.Name, display: disp, endpoint: m.Status.Endpoint})
+		if m.Spec.AccessTokenSecretRef != nil && a.Spec.DLPRef == nil {
+			res.refProblems = append(res.refProblems, fmt.Sprintf("Model %s needs an access token, which only a DLP sidecar may hold: set spec.dlpRef on the Agent (--dlp-policy)", disp))
+			continue
+		}
+		res.models = append(res.models, resolvedModel{name: ref.Name, display: disp, endpoint: m.Status.Endpoint, access: m.Spec.AccessTokenSecretRef})
 	}
 	for _, ref := range a.Spec.SkillRefs {
 		ns, disp := refNamespace(a, ref), refDisplay(a, ref)
@@ -366,6 +384,7 @@ func (r *AgentReconciler) resolveDeps(ctx context.Context, a *orchv1alpha1.Agent
 			display:   disp,
 			endpoint:  s.Status.Endpoint,
 			transport: s.Spec.Transport,
+			access:    s.Spec.AccessTokenSecretRef,
 		})
 	}
 	// dlpRef must stay in the Agent's namespace: the sidecar mounts the
@@ -451,11 +470,10 @@ func (r *AgentReconciler) buildDeployment(a *orchv1alpha1.Agent, deps *resolvedW
 			Value: modelEndpoints[m.name],
 		})
 	}
-	guarded := guardsTools(a)
 	for i, s := range deps.skills {
 		endpoint := s.endpoint
-		if guarded {
-			endpoint = toolGuardEndpoint(s, i) // autonomy L0: read-only tools via the guard
+		if needsGuard(a, s) {
+			endpoint = toolGuardEndpoint(s, i)
 		}
 		env = append(env, corev1.EnvVar{
 			Name:  fmt.Sprintf("BAIRAV_SKILL_%s_ENDPOINT", envKey(s.name)),
@@ -517,9 +535,13 @@ func (r *AgentReconciler) buildDeployment(a *orchv1alpha1.Agent, deps *resolvedW
 	// spec.dlpRef is set). Empty slice when DLP is not enabled — the
 	// Pod spec then looks identical to the no-DLP shape.
 	containers := append([]corev1.Container{agentContainer}, sidecars...)
-	if guarded {
-		for i, s := range deps.skills {
-			containers = append(containers, toolGuardContainer(a, s, i))
+	for i, s := range deps.skills {
+		if needsGuard(a, s) {
+			guard := toolGuardContainer(a, s, i)
+			if p := alertPeers(a, i, len(deps.skills)); p != "" {
+				guard.Env = append(guard.Env, corev1.EnvVar{Name: "BAIRAV_MCP_ALERT_PEERS", Value: p})
+			}
+			containers = append(containers, guard)
 		}
 	}
 	if deps.dlp != nil && deps.dlp.attachments.ReadsAttachments() && len(sidecars) > 0 {
@@ -643,7 +665,23 @@ func computeModelEndpointsAndSidecars(a *orchv1alpha1.Agent, deps *resolvedWithF
 // routing still uses standard K8s service discovery. Only the Agent's
 // egress hop is intercepted.
 func buildDLPSidecar(a *orchv1alpha1.Agent, dlpCfg *resolvedDLPPolicy, m resolvedModel, port int32) corev1.Container {
-	return dlpProxyContainer(dlpContainerName(m.name), dlpCfg, m.endpoint, port)
+	c := dlpProxyContainer(dlpContainerName(m.name), dlpCfg, m.endpoint, port)
+	if m.access != nil {
+		c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_MODEL_SEND_TOKEN",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: requiredKey(m.access)}},
+			corev1.EnvVar{Name: "BAIRAV_AGENT_ID", Value: a.Namespace + "/" + a.Name})
+	}
+	// spec.budget: only when set, so an Agent without one keeps an
+	// unchanged Pod template.
+	if b := a.Spec.Budget; b != nil {
+		if b.RequestsPerMinute > 0 {
+			c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_DLP_BUDGET_RPM", Value: fmt.Sprint(b.RequestsPerMinute)})
+		}
+		if b.TokensPerDay > 0 {
+			c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_DLP_BUDGET_TOKENS_PER_DAY", Value: fmt.Sprint(b.TokensPerDay)})
+		}
+	}
+	return c
 }
 
 // dlpProxyContainer is the `bairav dlp serve` container shared by Agent
@@ -807,12 +845,13 @@ func (r *AgentReconciler) applyAgentService(ctx context.Context, desired *corev1
 func (r *AgentReconciler) setPhaseWaiting(ctx context.Context, a *orchv1alpha1.Agent, deps *resolvedWithFlag) error {
 	base := a.DeepCopy()
 	prevPhase := a.Status.Phase
-	newStatus := a.Status
+	newStatus := *a.Status.DeepCopy() // its own Conditions, or changes to them wouldn't be seen below
 	newStatus.Phase = orchv1alpha1.AgentPhaseWaitingForDeps
 	newStatus.ObservedGeneration = a.Generation
 	newStatus.BoundModels = deps.modelNames()
 	newStatus.BoundSkills = deps.skillNames()
 	applyAutonomyStatus(a, &newStatus)
+	clearSuspended(&newStatus)
 	msg := waitingMessage(deps)
 	meta.SetStatusCondition(&newStatus.Conditions, metav1.Condition{
 		Type:    "Progressing",
@@ -881,6 +920,7 @@ func (r *AgentReconciler) computeStatus(a *orchv1alpha1.Agent, d *appsv1.Deploym
 	out.BoundModels = deps.modelNames()
 	out.BoundSkills = deps.skillNames()
 	applyAutonomyStatus(a, out)
+	clearSuspended(out)
 
 	port := a.Spec.Service.Port
 	if port == 0 {

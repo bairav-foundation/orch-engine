@@ -58,6 +58,8 @@ spec:
                   message: set exactly one of image and url
                 - rule: "!has(self.authSecretRef) || has(self.url)"
                   message: authSecretRef is only for remote (url) Skills
+                - rule: "!has(self.accessTokenSecretRef) || has(self.url) || has(self.dlpRef)"
+                  message: accessTokenSecretRef needs the MCP proxy, so an image Skill needs dlpRef too
               properties:
                 image:
                   type: string
@@ -67,6 +69,21 @@ spec:
                   type: string
                   pattern: '^https?://'
                   description: A remote MCP server, e.g. https://mcp.example.com/mcp. The operator runs a gateway Pod in front of it so Agents call an in-cluster Service and the credential stays in the gateway.
+                accessTokenSecretRef:
+                  type: object
+                  description: |
+                    When set, the Skill's proxy refuses calls without this token, and only the
+                    tool guards of agents that reference the Skill get it, never the agents. That
+                    closes the way around a guard. Needs the MCP proxy (url, or image with dlpRef).
+                    An agent in another namespace needs the same Secret in its own namespace.
+                  required: [key]
+                  properties:
+                    name:
+                      type: string
+                    key:
+                      type: string
+                    optional:
+                      type: boolean
                 authSecretRef:
                   type: object
                   description: Secret key holding a bearer token for the remote server. Sent upstream by the gateway; callers' own credentials are dropped.

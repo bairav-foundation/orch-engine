@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/bairav-foundation/orch-engine/cli/internal/activity"
 	"github.com/bairav-foundation/orch-engine/cli/internal/compose"
 	"github.com/bairav-foundation/orch-engine/cli/internal/dashboard"
 	"github.com/bairav-foundation/orch-engine/cli/internal/dlp"
@@ -190,7 +192,7 @@ func collectK8sInto(ctx context.Context, s *dashboard.Snapshot) {
 	if err := c.List(ctx, &agents); err != nil {
 		warn("agents", err)
 	}
-	var dlpAgents []orchv1alpha1.Agent
+	var auditAgents []orchv1alpha1.Agent // the ones with sidecars that keep an audit log
 	for _, a := range agents.Items {
 		n := dashboard.AgentNode{
 			Target: "k8s", Namespace: a.Namespace, Name: a.Name, Image: a.Spec.Image,
@@ -201,10 +203,24 @@ func collectK8sInto(ctx context.Context, s *dashboard.Snapshot) {
 			BoundSkills: nonNil(a.Status.BoundSkills),
 			Message:     agentMessage(a),
 			Endpoint:    a.Status.Endpoint,
+			Owner:       a.Spec.Owner,
+			Autonomy:    string(a.Status.Autonomy),
+			Rules:       ruleLines(a.Spec.Tools),
+			Limits:      limitsLine(a.Spec),
+		}
+		if a.Spec.Autonomy != a.Status.Autonomy {
+			n.Declared = string(a.Spec.Autonomy)
+		}
+		for _, cond := range a.Status.Conditions {
+			if cond.Type == "AutonomyEnforced" {
+				n.AutonomyNote = cond.Message
+			}
 		}
 		if a.Spec.DLPRef != nil {
 			n.DLPPolicy = a.Spec.DLPRef.Name
-			dlpAgents = append(dlpAgents, a)
+		}
+		if a.Spec.DLPRef != nil || a.Status.Autonomy != "" || len(a.Spec.Tools) > 0 {
+			auditAgents = append(auditAgents, a)
 		}
 		s.Agents = append(s.Agents, n)
 	}
@@ -242,13 +258,14 @@ func collectK8sInto(ctx context.Context, s *dashboard.Snapshot) {
 		s.Grants = append(s.Grants, gn)
 	}
 
-	if len(dlpAgents) > 0 {
-		s.Audit = append(s.Audit, collectAudit(ctx, c, dlpAgents, s)...)
+	if len(auditAgents) > 0 {
+		s.Audit = append(s.Audit, collectAudit(ctx, c, auditAgents, s)...)
 	}
 }
 
 // collectAudit tails the DLP sidecars' stdout (JSONL audit) for
-// Agents with a dlpRef. Bounded: at most 20 Agents, 30 lines per sidecar,
+// Agents that have them (DLP in front of models, tool guards in front of
+// Skills). Bounded: at most 20 Agents, 30 lines per sidecar,
 // 60 events total — this runs on every 3-second refresh.
 func collectAudit(ctx context.Context, c ctrlclient.Client, agents []orchv1alpha1.Agent, s *dashboard.Snapshot) []dashboard.AuditEvent {
 	cs, err := k8sclient.NewClientset()
@@ -292,6 +309,9 @@ func tailAudit(ctx context.Context, cs kubernetes.Interface, a orchv1alpha1.Agen
 		return nil
 	}
 	defer rc.Close()
+	if skill, ok := strings.CutPrefix(container, toolGuardPrefix); ok {
+		return toolEvents(a.Namespace, a.Name, skill, rc)
+	}
 	var out []dashboard.AuditEvent
 	sc := bufio.NewScanner(rc)
 	for sc.Scan() {
@@ -304,13 +324,77 @@ func tailAudit(ctx context.Context, cs kubernetes.Interface, a orchv1alpha1.Agen
 			continue
 		}
 		out = append(out, dashboard.AuditEvent{
-			Time: e.Timestamp.UTC().Format(time.RFC3339), Namespace: a.Namespace, Agent: a.Name,
+			Time: e.Timestamp.UTC().Format(auditTime), Namespace: a.Namespace, Agent: a.Name,
 			Model: strings.TrimPrefix(container, "dlp-"), Direction: string(e.Direction),
 			Action: string(e.Action), Labels: nonNil(e.Labels), ResponseLabels: e.ResponseLabels,
 			LatencyMS: e.LatencyMS,
 		})
 	}
 	return out
+}
+
+// auditTime has a fixed width, so events sort as text.
+const auditTime = "2006-01-02T15:04:05.000000000Z07:00"
+
+// toolEvents reads a tool guard's log.
+func toolEvents(ns, agent, skill string, log io.Reader) []dashboard.AuditEvent {
+	act := activity.New(agent)
+	if err := act.AddToolLog(skill, log); err != nil {
+		return nil
+	}
+	out := make([]dashboard.AuditEvent, 0, len(act.Events))
+	var last time.Time
+	for _, e := range act.Events {
+		if !e.Time.After(last) { // keep the log's order when the clock doesn't tell
+			e.Time = last.Add(1)
+		}
+		last = e.Time
+		what := skill
+		if len(e.Tools) > 0 {
+			what += "/" + strings.Join(e.Tools, ", ")
+		}
+		out = append(out, dashboard.AuditEvent{Kind: e.Kind, Text: e.Text, Time: e.Time.UTC().Format(auditTime),
+			Namespace: ns, Agent: agent, Model: what, Labels: []string{}})
+	}
+	return out
+}
+
+// ruleLines shows spec.tools one rule a line.
+func ruleLines(rules []orchv1alpha1.AgentToolRules) []string {
+	var out []string
+	for _, r := range rules {
+		for _, l := range []struct {
+			what string
+			list []string
+		}{{"only", r.Allow}, {"ask a person", r.Approve}, {"never", r.Deny}, {"from outside", r.Outside}} {
+			if len(l.list) > 0 {
+				out = append(out, r.Skill+": "+l.what+" "+strings.Join(l.list, ", "))
+			}
+		}
+	}
+	return out
+}
+
+func limitsLine(spec orchv1alpha1.AgentSpec) string {
+	var parts []string
+	if b := spec.Budget; b != nil {
+		if b.RequestsPerMinute > 0 {
+			parts = append(parts, fmt.Sprintf("%d model requests a minute", b.RequestsPerMinute))
+		}
+		if b.TokensPerDay > 0 {
+			parts = append(parts, fmt.Sprintf("%d tokens a day", b.TokensPerDay))
+		}
+	}
+	if spec.MaxRefusals > 0 {
+		parts = append(parts, fmt.Sprintf("cut off after %d refused tool calls", spec.MaxRefusals))
+	}
+	switch spec.OnInjection {
+	case "log":
+		parts = append(parts, "suspicious tool results are recorded")
+	case "ask":
+		parts = append(parts, "a suspicious tool result makes its actions wait for a person")
+	}
+	return strings.Join(parts, " · ")
 }
 
 func collectDockerInto(ctx context.Context, s *dashboard.Snapshot) {
@@ -411,6 +495,9 @@ func agentMessage(a orchv1alpha1.Agent) string {
 	var progressing string
 	for _, cond := range a.Status.Conditions {
 		if cond.Type == "Degraded" && cond.Status == metav1.ConditionTrue {
+			return cond.Message
+		}
+		if a.Status.Phase == orchv1alpha1.AgentPhaseSuspended && cond.Type == "Available" {
 			return cond.Message
 		}
 		if cond.Type == "Progressing" && cond.Status == metav1.ConditionTrue {

@@ -21,8 +21,8 @@ package dlp
 // later lists say. Review the hints when you approve a Skill.
 
 import (
+	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 )
@@ -37,6 +37,10 @@ type readOnlyGuard struct {
 	allowed map[string]bool // tools marked read-only
 	denied  map[string]bool // tools ever seen without the mark: blocked for good
 	agent   string          // for messages
+	// observe is every level but L0: every tool stays listed and callable, but
+	// the guard still learns which are read-only, so the others can be
+	// held for approval.
+	observe bool
 }
 
 func newReadOnlyGuard(agent string) *readOnlyGuard {
@@ -54,29 +58,19 @@ func isReadOnly(tool map[string]interface{}) bool {
 // remembers the ones that are. It returns the replacement message (nil
 // when nothing changed) and the names it hid.
 func (g *readOnlyGuard) filter(msg map[string]interface{}) (map[string]interface{}, []string) {
-	res, ok := msg["result"].(map[string]interface{})
-	if !ok {
+	if res, ok := msg["result"].(map[string]interface{}); !ok {
 		return nil, nil
-	}
-	arr, ok := res["tools"].([]interface{})
-	if !ok {
+	} else if _, ok := res["tools"].([]interface{}); !ok {
 		return nil, nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.seen = true
-	kept := make([]interface{}, 0, len(arr))
-	var hidden []string
-	for _, t := range arr {
-		tool, ok := t.(map[string]interface{})
-		if !ok {
-			continue
-		}
+	repl, hidden := dropTools(msg, func(tool map[string]interface{}) bool {
 		name, _ := tool["name"].(string)
 		if name != "" && isReadOnly(tool) && !g.denied[name] {
 			g.allowed[name] = true
-			kept = append(kept, t)
-			continue
+			return false
 		}
 		// Not read-only, or was once: hidden and refused from now on, so a
 		// server can't re-label a write tool as read-only mid-run.
@@ -84,42 +78,22 @@ func (g *readOnlyGuard) filter(msg map[string]interface{}) (map[string]interface
 		if name != "" {
 			g.denied[name] = true
 		}
-		hidden = append(hidden, name)
-	}
-	if len(hidden) == 0 {
+		return true
+	})
+	if g.observe {
 		return nil, nil
 	}
-	sort.Strings(hidden)
-	out := make(map[string]interface{}, len(msg))
-	for k, v := range msg {
-		out[k] = v
-	}
-	newRes := make(map[string]interface{}, len(res))
-	for k, v := range res {
-		newRes[k] = v
-	}
-	newRes["tools"] = kept
-	out["result"] = newRes
-	return out, hidden
+	return repl, hidden
 }
 
 // callProblems returns a problem for every tools/call (in a message or a
 // batch) the agent may not make at L0.
 func (g *readOnlyGuard) callProblems(msg interface{}) []string {
-	msgs, ok := msg.([]interface{})
-	if !ok {
-		msgs = []interface{}{msg}
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var out []string
-	for _, m := range msgs {
-		o, ok := m.(map[string]interface{})
-		if !ok || o["method"] != "tools/call" {
-			continue
-		}
-		params, _ := o["params"].(map[string]interface{})
-		name, _ := params["name"].(string)
+	for _, c := range toolCalls(msg) {
+		name := c.name
 		switch {
 		case !g.seen:
 			out = append(out, fmt.Sprintf("%s: the tool list hasn't been read yet (call tools/list first)", name))
@@ -130,6 +104,47 @@ func (g *readOnlyGuard) callProblems(msg interface{}) []string {
 		}
 	}
 	return out
+}
+
+// needsApproval returns the tools/call names in a message (or batch) that
+// aren't known read-only: at L1 each of them waits for a person. Before
+// any tools/list has been seen nothing is known, so every call waits.
+func (g *readOnlyGuard) needsApproval(msg interface{}) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, c := range toolCalls(msg) {
+		name := c.name
+		if !g.seen || g.denied[name] || !g.allowed[name] {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// heldArguments returns the tools/call messages as they'd run, and the
+// masked copy for a person to read. msg has already been through DLP.
+func heldArguments(msg interface{}, detectors []Detector) (exact, shown json.RawMessage) {
+	msgs, ok := msg.([]interface{})
+	if !ok {
+		msgs = []interface{}{msg}
+	}
+	var calls []interface{}
+	for _, m := range msgs {
+		o, ok := m.(map[string]interface{})
+		if !ok || !isToolCall(o) {
+			continue
+		}
+		params, _ := o["params"].(map[string]interface{})
+		calls = append(calls, map[string]interface{}{"tool": params["name"], "arguments": params["arguments"]})
+	}
+	exact, _ = json.Marshal(calls)
+	if len(calls) == 1 {
+		shown, _ = json.Marshal(maskArguments(calls[0], detectors))
+	} else {
+		shown, _ = json.Marshal(maskArguments(calls, detectors))
+	}
+	return exact, shown
 }
 
 func (g *readOnlyGuard) hint(problems []string) string {

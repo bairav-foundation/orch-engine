@@ -59,15 +59,35 @@ type Spec struct {
 
 // AgentSpec is the agent and how it may act.
 type AgentSpec struct {
-	Name       string  `yaml:"name"`
-	Image      string  `yaml:"image"`
-	Port       int     `yaml:"port"`
-	HealthPath string  `yaml:"healthPath"`
-	Owner      string  `yaml:"owner"`
-	Goal       string  `yaml:"goal"`
-	RiskTier   string  `yaml:"riskTier"`
-	Autonomy   string  `yaml:"autonomy"`
-	Egress     *Egress `yaml:"egress"`
+	Name       string     `yaml:"name"`
+	Image      string     `yaml:"image"`
+	Port       int        `yaml:"port"`
+	HealthPath string     `yaml:"healthPath"`
+	Owner      string     `yaml:"owner"`
+	Goal       string     `yaml:"goal"`
+	RiskTier   string     `yaml:"riskTier"`
+	Autonomy   string     `yaml:"autonomy"`
+	Egress     *Egress    `yaml:"egress"`
+	Approvals  *Approvals `yaml:"approvals"`
+	Budget     *Budget    `yaml:"budget"`
+	// MaxRefusals cuts the agent off from a Skill after this many refused
+	// tool calls in 10 minutes. 0 = never.
+	MaxRefusals int `yaml:"maxRefusals"`
+	// OnInjection: log or ask, when a tool result looks like orders to the agent.
+	OnInjection string `yaml:"onInjection"`
+}
+
+// Approvals is who decides an L1 agent's held tool calls.
+type Approvals struct {
+	ApproverSecret string `yaml:"approverSecret"` // "name" or "name/key" (key defaults to token)
+	Timeout        string `yaml:"timeout"`
+	Webhook        string `yaml:"webhook"`
+}
+
+// Budget caps the agent's model use (autonomy L3).
+type Budget struct {
+	RequestsPerMinute int   `yaml:"requestsPerMinute"`
+	TokensPerDay      int64 `yaml:"tokensPerDay"`
 }
 
 // Egress is the agent's network limit.
@@ -88,6 +108,9 @@ type Model struct {
 	Repo     string `yaml:"repo"`
 	File     string `yaml:"file"`
 	Revision string `yaml:"revision"`
+	// AccessTokenSecret ("name" or "name/key") makes the model answer only
+	// its agents' DLP sidecars, so an agent can't go around its budget.
+	AccessTokenSecret string `yaml:"accessTokenSecret"`
 }
 
 // Skill is an MCP tool server the agent uses: an image, or a remote URL.
@@ -97,6 +120,65 @@ type Skill struct {
 	URL       string `yaml:"url"`
 	Transport string `yaml:"transport"`
 	Port      int    `yaml:"port"`
+	// AccessTokenSecret ("name" or "name/key", key defaults to token)
+	// makes the Skill take calls only from its agents' tool guards, so an
+	// agent can't go around its guard. `blueprint deploy` creates the
+	// Secret with a random token if it doesn't exist.
+	AccessTokenSecret string `yaml:"accessTokenSecret"`
+	// Tools are rules for single tools, on top of the autonomy level.
+	Tools *ToolRules `yaml:"tools"`
+}
+
+// ToolRules say what the agent may do with one Skill's tools. Names may use
+// * ("delete_*"). Deny wins over allow, and both win over approve. Deny and
+// approve can look at one argument: "refund(amount > 50)".
+type ToolRules struct {
+	Allow   []string `yaml:"allow"`   // when set, the only tools the agent gets
+	Approve []string `yaml:"approve"` // every call waits for a person, at any level
+	Deny    []string `yaml:"deny"`    // never listed, always refused
+	Outside []string `yaml:"outside"` // results come from strangers: after a call, actions wait for a person
+}
+
+// SecretRef is one key in a Secret in the blueprint's namespace.
+type SecretRef struct{ Name, Key string }
+
+// secretRef parses "name" or "name/key".
+func secretRef(s string) SecretRef {
+	name, key, _ := strings.Cut(s, "/")
+	if key == "" {
+		key = "token"
+	}
+	return SecretRef{Name: name, Key: key}
+}
+
+func (r SecretRef) object() map[string]interface{} {
+	return map[string]interface{}{"name": r.Name, "key": r.Key}
+}
+
+// TokenSecrets lists the Secrets a blueprint needs that hold a random token
+// of our own: Skill access tokens and the approver token.
+func (bp *Blueprint) TokenSecrets() []SecretRef {
+	var out []SecretRef
+	seen := map[SecretRef]bool{}
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		if r := secretRef(s); !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	for _, m := range bp.Spec.Models {
+		add(m.AccessTokenSecret)
+	}
+	for _, sk := range bp.Spec.Skills {
+		add(sk.AccessTokenSecret)
+	}
+	if ap := bp.Spec.Agent.Approvals; ap != nil {
+		add(ap.ApproverSecret)
+	}
+	return out
 }
 
 // DLP is the policy for the agent's models and tools.
