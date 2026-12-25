@@ -14,7 +14,7 @@ Agent Factory: autonomy an agent has to earn, and people who stay in charge of i
     - **L2:** calls go ahead and are listed for review.
     - **L3:** unattended, within a budget.
 - **Rules for single tools**, at every level: `--tool-deny "crm:delete_*"`, `--tool-approve "crm:refund_order(amount > 50)"`, `--tool-allow`.
-- **On alert after a prompt injection.** A small model in the binary (256 KB, no GPU, no network) checks tool results for orders to the agent. With `--on-injection ask`, everything the agent does next waits for a person, on all its Skills, at any level. `--tool-outside "mail:read_*"` does the same after every read from strangers, whatever the text says. [What it catches and misses](docs/injection-model.md). `bairav dlp injection FILE` checks any text.
+- **On alert after a prompt injection.** Our own small model, built into the binary (256 KB, no GPU, no network), checks tool results for orders to the agent. With `--on-injection ask`, everything the agent does next waits for a person, on all its Skills, at any level. `--tool-outside "mail:read_*"` does the same after every read from strangers, whatever the text says. [What it catches and misses](docs/injection-model.md). `bairav dlp injection FILE` checks any text.
 - **Budgets:** `--budget-rpm` and `--budget-tokens-per-day`, then HTTP 429 without calling the model.
 - **Stopping an agent:** `bairav agent suspend NAME` (or `--all`) ends its Pods within seconds, and redeploys don't restart it. `--max-refusals N` cuts off an agent that keeps trying what it may not do.
 - **What did it do?** `bairav agent activity NAME`: every tool call, refusal and decision. The dashboard shows it live, with each agent's level and rules.
