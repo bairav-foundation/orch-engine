@@ -4,7 +4,7 @@ What changed in each release, newest first. Full notes, assets and signatures ar
 
 Orch Engine is alpha: the CRDs are `orch.bairavs.com/v1alpha1`, and minor versions can change fields. Breaking changes are listed under **Upgrade**.
 
-## v0.3.0 (2026-12-26)
+## v0.3.0 (2026-12-25)
 
 Agent Factory, first cut. Includes the work planned for v0.2.7 and v0.2.8, which weren't released separately.
 
