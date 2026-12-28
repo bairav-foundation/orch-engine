@@ -12,7 +12,7 @@
 # ---------- 1. Builder ----------
 # Builder tracks a supported Go release (stdlib security fixes, net/http
 # in particular); go.mod stays at 1.22 so older local toolchains still work.
-FROM golang:1.27@sha256:6d027efad34ec364b07fab03a7e27202f8be911509c6145fd7c35cdc5f251f3c AS builder
+FROM golang:1.27@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 
 WORKDIR /workspace
 
@@ -34,7 +34,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags="-s -w -X main.Version=${VERSION}" -o /workspace/bairav ./
 
 # ---------- 2. Runtime ----------
-FROM gcr.io/distroless/static:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 ARG VERSION=v0.0.0-dev
 LABEL org.opencontainers.image.version="${VERSION}"
