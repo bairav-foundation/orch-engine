@@ -36,7 +36,10 @@ type Options struct {
 	// Approver turns on approving from the page (live mode only). Key is
 	// what a request must carry; see NewKey.
 	Approver Approver
-	Key      string
+	// Controller turns on chat, stop and resume (live mode only), behind the
+	// same key.
+	Controller Controller
+	Key        string
 }
 
 // DemoFrames parses and returns the embedded demo script. Exported so the
@@ -93,7 +96,8 @@ func LoopbackOnly(h http.Handler) http.Handler {
 
 // Handler returns the dashboard's HTTP handler: GET / (the UI) and, in
 // live mode, GET /api/snapshot. Everything is read-only, except
-// /api/approvals, which exists only with an Approver and needs the key.
+// /api/approvals (with an Approver) and /api/chat and /api/agent (with a
+// Controller), which need the key.
 func Handler(opts Options) (http.Handler, error) {
 	var frames []DemoFrame
 	if opts.Demo {
@@ -105,8 +109,8 @@ func Handler(opts Options) (http.Handler, error) {
 	} else if opts.Snapshot == nil {
 		return nil, fmt.Errorf("dashboard: Snapshot func is required in live mode")
 	}
-	if opts.Approver != nil && (opts.Demo || len(opts.Key) < 32) {
-		return nil, fmt.Errorf("dashboard: approving needs live mode and a key")
+	if (opts.Approver != nil || opts.Controller != nil) && (opts.Demo || len(opts.Key) < 32) {
+		return nil, fmt.Errorf("dashboard: approving and control need live mode and a key")
 	}
 	page, err := renderIndex(frames)
 	if err != nil {
@@ -139,6 +143,11 @@ func Handler(opts Options) (http.Handler, error) {
 	}
 	if opts.Approver != nil {
 		mux.Handle("/api/approvals", approvalsHandler(opts.Approver, opts.Key))
+	}
+	if opts.Controller != nil {
+		mux.Handle("/api/chat", chatHandler(opts.Controller, opts.Key))
+		mux.Handle("/api/activity", activityHandler(opts.Controller, opts.Key))
+		mux.Handle("/api/agent", agentHandler(opts.Controller, opts.Key))
 	}
 	return mux, nil
 }

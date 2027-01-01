@@ -35,12 +35,12 @@ func TestQueueOf(t *testing.T) {
 	}
 }
 
-func TestCanApproveHere(t *testing.T) {
-	if err := canApproveHere(true, false, false); err != nil {
+func TestCanChangeHere(t *testing.T) {
+	if err := canChangeHere(true, false, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range [][3]bool{{false, false, false}, {true, true, false}, {true, false, true}} {
-		if canApproveHere(c[0], c[1], c[2]) == nil {
+		if canChangeHere(c[0], c[1], c[2]) == nil {
 			t.Errorf("%v must be refused", c)
 		}
 	}

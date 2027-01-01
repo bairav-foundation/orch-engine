@@ -4,6 +4,11 @@ What changed in each release, newest first. Full notes, assets and signatures ar
 
 Orch Engine is alpha: the CRDs are `orch.bairavs.com/v1alpha1`, and minor versions can change fields. Breaking changes are listed under **Upgrade**.
 
+## Unreleased
+
+- **Talk to your agents.** `bairav dashboard --control` adds a chat, with what the guards do shown next to it while the agent answers. A call that waits for a person can be approved right there. It also stops and resumes agents. Off by default, loopback only, behind the same one-time key as `--approve`. [How it works](docs/quickstart-dashboard.md#talk-to-an-agent-stop-it-resume-it).
+- **An example agent**, [`examples/chat-agent`](examples/chat-agent/): small, no dependencies, and no security code of its own.
+
 ## v0.4.0 (2027-01-01)
 
 An identity for every agent, limits that add up, approving in the browser, and security fixes for DLP on responses. **Upgrade if you use DLP with `direction: response` or `both`.**

@@ -9,6 +9,8 @@
 #   smoke-identity.sh   Skills that only answer agents with an identity the
 #                       cluster signed; limits over time; approving from the
 #                       dashboard
+#   smoke-control.sh    chat with an agent, approve, stop and resume it from the
+#                       dashboard
 #   smoke-model-cache.sh  a restarted model Pod serves from its volume
 #   smoke-serving.sh    the serving image, built from source (second job)
 # Its badge in the README is the public evidence for "every feature is
@@ -54,6 +56,8 @@ jobs:
         run: bash scripts/smoke-autonomy.sh
       - name: per-agent identity, limits over time, dashboard approvals smoke
         run: bash scripts/smoke-identity.sh
+      - name: chat, stop and resume from the dashboard smoke
+        run: bash scripts/smoke-control.sh
       - name: weights on a volume smoke
         run: bash scripts/smoke-model-cache.sh
       - name: operator logs (on failure)

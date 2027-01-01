@@ -5,7 +5,8 @@
 // console for the Orch Engine graph. The UI is one embedded HTML file; its
 // API is GET /api/snapshot, a JSON document describing everything the CLI
 // can see (K8s via the user's kubeconfig, docker via container labels).
-// With --approve there's also /api/approvals (approvals.go).
+// With --approve there's also /api/approvals (approvals.go), and with
+// --control chat and stop/resume (control.go).
 //
 // The same UI also runs with no server at all: Export writes a single
 // self-contained HTML file with scripted demo frames inlined, which is what
@@ -28,6 +29,7 @@ type Snapshot struct {
 	Audit       []AuditEvent `json:"audit"`
 	Warnings    []string     `json:"warnings,omitempty"`   // e.g. "kubernetes unreachable"
 	CanApprove  bool         `json:"canApprove,omitempty"` // --approve: /api/approvals is there
+	CanControl  bool         `json:"canControl,omitempty"` // --control: chat, stop and resume are there
 	Caption     string       `json:"caption,omitempty"`    // demo frames only
 }
 

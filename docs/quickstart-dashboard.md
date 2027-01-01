@@ -35,11 +35,27 @@ It's the same as [`bairav agent approvals`](agent-autonomy.md#l1-a-person-approv
 - The link has a key that is new on every start. Without it, the page shows no calls and can decide nothing, so another user of the machine or another website open in your browser can't approve. The page removes the key from the address bar.
 - Your name comes from the terminal (`--by`, or your OS user), not from the browser. Each decision is also printed in the terminal.
 
+## Talk to an agent, stop it, resume it
+
+```bash
+bairav dashboard --control
+```
+
+This adds a chat with the guards next to it. On the left you talk to an agent. On the right you see what its guards do while it answers: tool calls, DLP hits, calls that are refused, and calls that wait for you, with the buttons to approve or deny them right there.
+
+- **Chat** is for trying and supervising an agent. Nothing is saved: a reload starts over. The agent must answer OpenAI-style requests (`POST /v1/chat/completions`), which [`agent promote`](agent-autonomy.md#earn-a-level) needs too. What you type goes to the agent as a user's message, so its rules apply to you as to anyone.
+- **Stop agent** ends its Pods and keeps it stopped, like [`bairav agent suspend`](agent-autonomy.md#stop-an-agent). It asks once more first. **Resume** starts it again.
+- Agents on Docker can be talked to, not stopped, and their guards' log isn't shown.
+
+`--control` includes `--approve` and has the same lock: off by default, loopback only, and only through the link with the key. It uses your kubeconfig, so it can do what you can: chat needs `services/proxy`, stop and resume need `patch` on agents. Stops and approvals are printed in the terminal, chats aren't.
+
+No agent yet? [`examples/chat-agent`](../examples/chat-agent/) is a small one to try this with.
+
 ## How it works (and why it's safe)
 
 - The CLI binary serves one embedded HTML file and one JSON endpoint (`GET /api/snapshot`). There's nothing to install and no server to deploy.
 - It reads with **your** kubeconfig and the local docker daemon, so it can see exactly what you can see and nothing more. There's no login because there's nothing new to log in to.
-- It's **read-only** unless you start it with `--approve`: GET only, with POST etc. rejected. To change anything else, use the CLI.
+- It's **read-only** unless you start it with `--approve` or `--control`: GET only, with POST etc. rejected. To change anything else, use the CLI.
 - It binds to `127.0.0.1` by default. `--listen 0.0.0.0:7777` works but prints a warning: anyone who can reach that port sees what your kubeconfig sees.
 - The page loads nothing from the internet (no CDN fonts or scripts), so it works offline and air-gapped. It's protected by a strict Content-Security-Policy.
 
@@ -62,11 +78,12 @@ To change the story, edit `scripts/gen-dashboard-demo.py` and run it. It rewrite
 | `--demo` | off | scripted demo instead of live data |
 | `--export-demo DIR` | | write the demo as `DIR/index.html` and exit |
 | `--approve` | off | decide waiting tool calls in the browser |
-| `--by NAME` | your OS user | with `--approve`, the name in the record |
+| `--control` | off | chat with agents, stop and resume them, and approve calls |
+| `--by NAME` | your OS user | with `--approve` or `--control`, the name in the record |
 | `--no-k8s` / `--no-docker` | off | skip a target |
 
 ## Not yet
 
-- Other actions (deploy, grant, suspend buttons).
+- Deploying and granting from the browser.
 - DLP activity for docker-target Agents. Use `docker logs -f bairav-agent-<name>-dlp-<model>`.
 - An in-cluster, shareable dashboard (that needs auth and RBAC); it's planned.

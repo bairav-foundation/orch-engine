@@ -196,6 +196,15 @@ image-mcp-echo: ## Build the bairav/mcp-echo:v1 reference Skill image and import
 		echo "(skip k3d import: cluster '$(K3D_CLUSTER)' not found)"; \
 	fi
 
+.PHONY: image-chat-agent
+image-chat-agent: ## Build the bairav/chat-agent:v1 example agent image and import into k3d
+	docker build -t bairav/chat-agent:v1 examples/chat-agent
+	@if command -v k3d >/dev/null 2>&1 && k3d cluster list | grep -q "^$(K3D_CLUSTER) "; then \
+		k3d image import bairav/chat-agent:v1 -c $(K3D_CLUSTER); \
+	else \
+		echo "(skip k3d import: cluster '$(K3D_CLUSTER)' not found)"; \
+	fi
+
 .PHONY: install-crds
 install-crds: ## Apply BAIRAVS CRDs to the current K8s context
 	kubectl apply -f operator/config/crd/bases/

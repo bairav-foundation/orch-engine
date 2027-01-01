@@ -3,11 +3,11 @@
 
 package dashboard
 
-// Approving from the dashboard (`bairav dashboard --approve`). This is the
-// only part of the dashboard that changes anything, so it's off by default
-// and has a lock of its own: a key made at start-up that only the link in
-// the terminal carries. Another user of the machine, or a web page open in
-// the same browser, can reach the port but doesn't have the key.
+// Approving from the dashboard (`bairav dashboard --approve`). This and
+// --control (control.go) are the only parts that change anything, so they're
+// off by default and have a lock of their own: a key made at start-up that only
+// the link in the terminal carries. Another user of the machine, or a web page
+// open in the same browser, can reach the port but doesn't have the key.
 
 import (
 	"context"
@@ -108,7 +108,9 @@ func NewKey() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func approvalsHandler(a Approver, key string) http.Handler {
+// locked lets a request through when it carries the key and, if a browser sent
+// it, when it comes from our own page.
+func locked(key string, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		secureHeaders(w)
 		w.Header().Set("Content-Type", "application/json")
@@ -124,6 +126,28 @@ func approvalsHandler(a Approver, key string) http.Handler {
 				return
 			}
 		}
+		h(w, r)
+	})
+}
+
+// readBody decodes a JSON request strictly. It answers the request itself when
+// that fails, and then returns false.
+func readBody(w http.ResponseWriter, r *http.Request, limit int64, into any) bool {
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		reply(w, http.StatusUnsupportedMediaType, "send application/json")
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		reply(w, http.StatusBadRequest, "body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func approvalsHandler(a Approver, key string) http.Handler {
+	return locked(key, func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
 		switch r.Method {
@@ -138,15 +162,8 @@ func approvalsHandler(a Approver, key string) http.Handler {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"agents": list})
 		case http.MethodPost:
-			if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-				reply(w, http.StatusUnsupportedMediaType, "send application/json")
-				return
-			}
 			var d Decision
-			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&d); err != nil {
-				reply(w, http.StatusBadRequest, "body: "+err.Error())
+			if !readBody(w, r, 8<<10, &d) {
 				return
 			}
 			if p := d.problem(); p != "" {

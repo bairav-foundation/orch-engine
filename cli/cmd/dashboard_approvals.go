@@ -26,8 +26,20 @@ import (
 
 type dashboardApprover struct {
 	by  string
-	out io.Writer // decisions are printed here too
+	log *decisionLog
+}
+
+// decisionLog prints what was decided in the browser to the terminal the
+// dashboard runs in.
+type decisionLog struct {
 	mu  sync.Mutex
+	out io.Writer
+}
+
+func (l *decisionLog) printf(format string, a ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	fmt.Fprintf(l.out, time.Now().Format("15:04:05")+"  "+format+"\n", a...)
 }
 
 // Approvals asks the guards of every agent that has calls to decide. An
@@ -134,8 +146,6 @@ func (d *dashboardApprover) Decide(ctx context.Context, dec dashboard.Decision) 
 	if err != nil {
 		return err
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	fmt.Fprintf(d.out, "%s  %s %s for %s/%s (by %s)\n", time.Now().Format("15:04:05"), dec.Decision, what, dec.Namespace, dec.Agent, d.by)
+	d.log.printf("%s %s for %s/%s (by %s)", dec.Decision, what, dec.Namespace, dec.Agent, d.by)
 	return nil
 }

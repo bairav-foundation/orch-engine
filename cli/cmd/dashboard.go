@@ -53,8 +53,12 @@ the browser instead of with bairav agent approvals. It needs what that command
 needs (pods/proxy and the approver token), works on loopback only, and only
 through the link it prints: the link has a key that is new on every start.
 
+With --control you can also talk to an agent, watch what its guards do while it
+answers, and stop or resume it. It includes --approve and has the same lock.
+
   bairav dashboard                    # http://127.0.0.1:7777
   bairav dashboard --approve          # and approve or deny waiting calls
+  bairav dashboard --control          # and chat, stop and resume
   bairav dashboard --demo             # scripted walkthrough, no cluster needed
   bairav dashboard --export-demo out  # write the demo as one static HTML file`,
 	RunE: runDashboard,
@@ -65,7 +69,8 @@ func init() {
 	dashboardCmd.Flags().Bool("demo", false, "serve the scripted demo instead of live data")
 	dashboardCmd.Flags().String("export-demo", "", "write the demo as a self-contained index.html into this directory and exit")
 	dashboardCmd.Flags().Bool("approve", false, "decide waiting tool calls in the browser (loopback only)")
-	dashboardCmd.Flags().String("by", "", "with --approve: who is deciding (default: your OS user name)")
+	dashboardCmd.Flags().Bool("control", false, "chat with agents, stop and resume them, and approve calls, in the browser (loopback only)")
+	dashboardCmd.Flags().String("by", "", "with --approve or --control: who is deciding (default: your OS user name)")
 	dashboardCmd.Flags().Bool("no-k8s", false, "skip Kubernetes (docker only)")
 	dashboardCmd.Flags().Bool("no-docker", false, "skip docker (Kubernetes only)")
 	rootCmd.AddCommand(dashboardCmd)
@@ -88,6 +93,10 @@ func runDashboard(cmd *cobra.Command, _ []string) error {
 	noDocker, _ := cmd.Flags().GetBool("no-docker")
 
 	approve, _ := cmd.Flags().GetBool("approve")
+	control, _ := cmd.Flags().GetBool("control")
+	if control && !noK8s {
+		approve = true
+	}
 
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
@@ -100,21 +109,28 @@ func runDashboard(cmd *cobra.Command, _ []string) error {
 		Demo: demo,
 		Snapshot: func(ctx context.Context) dashboard.Snapshot {
 			s := buildSnapshot(ctx, !noK8s, !noDocker)
-			s.CanApprove = approve
+			s.CanApprove, s.CanControl = approve, control
 			return s
 		},
 	}
 	can, link := "read-only", "http://"+listen
-	if approve {
-		if err := canApproveHere(loopback, demo, noK8s); err != nil {
+	if approve || control {
+		if err := canChangeHere(loopback, demo, noK8s && !control); err != nil {
 			return err
 		}
 		if opts.Key, err = dashboard.NewKey(); err != nil {
 			return err
 		}
 		by := decider(cmd)
-		opts.Approver = &dashboardApprover{by: by, out: out}
+		log := &decisionLog{out: out}
 		can, link = "approving as "+by, link+"/#key="+opts.Key
+		if approve {
+			opts.Approver = &dashboardApprover{by: by, log: log}
+		}
+		if control {
+			opts.Controller = &dashboardController{by: by, log: log, k8s: !noK8s, docker: !noDocker}
+			can = "in control as " + by
+		}
 	}
 	h, err := dashboard.Handler(opts)
 	if err != nil {
@@ -141,7 +157,10 @@ func runDashboard(cmd *cobra.Command, _ []string) error {
 		mode = "demo"
 	}
 	fmt.Fprintf(out, "bairav dashboard %s (%s, %s)\n  open: %s\n", version, mode, can, link)
-	if approve {
+	switch {
+	case control:
+		fmt.Fprintln(out, "  Anyone with this link on this machine can use, stop and approve your agents; don't share it.")
+	case approve:
 		fmt.Fprintln(out, "  Anyone with this link on this machine can approve; don't share it.")
 	}
 	fmt.Fprintln(out, "  Ctrl-C to stop")
@@ -151,13 +170,14 @@ func runDashboard(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// canApproveHere refuses --approve where it can't be safe or can't work.
-func canApproveHere(loopback, demo, noK8s bool) error {
+// canChangeHere refuses --approve and --control where they can't be safe or
+// can't work.
+func canChangeHere(loopback, demo, noK8s bool) error {
 	switch {
 	case !loopback:
-		return errors.New("--approve works on loopback only: over the network the key would travel in the clear; use --listen 127.0.0.1:7777 and an SSH tunnel")
+		return errors.New("--approve and --control work on loopback only: over the network the key would travel in the clear; use --listen 127.0.0.1:7777 and an SSH tunnel")
 	case demo:
-		return errors.New("--approve needs a cluster; the demo has nothing to approve")
+		return errors.New("--approve and --control need real agents; the demo has none")
 	case noK8s:
 		return errors.New("--approve needs Kubernetes: drop --no-k8s")
 	}

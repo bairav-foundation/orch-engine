@@ -111,24 +111,48 @@ button{border-radius:10px;box-shadow:none}button:hover{transform:none;box-shadow
 .legend i{border-top-color:#5b6b7e}
 /* Approvals (--approve): the one card that changes something. */
 #approvals{grid-column:1/-1;border:2px solid var(--amber)}
-#approvals .q{padding:.9rem;border-bottom:1px solid var(--grey)}
-#approvals .q:last-child{border-bottom:0}
-#approvals .who{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
-#approvals .left{margin-left:auto;font-family:var(--mono);font-size:.8rem;color:var(--muted)}
-#approvals .left.soon{color:var(--coral);font-weight:700}
-#approvals pre{font-family:var(--mono);font-size:.82rem;background:var(--bg);border:1px solid var(--grey);border-radius:10px;padding:.6rem .7rem;margin:.6rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
-#approvals .careful{background:#fff7ed;color:#7b341e;border-radius:10px;padding:.45rem .7rem;margin-top:.6rem;font-size:.85rem}
-[data-theme=dark] #approvals .careful{background:#3a2a12;color:#fbd38d}
-#approvals .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
-#approvals input{font:inherit;font-size:.88rem;flex:1;min-width:180px;padding:.35rem .7rem;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink)}
-#approvals button.yes{background:#0f6e78;color:#fff;border-color:#0f6e78}
-#approvals button.no{border-color:var(--coral);color:var(--coral)}
-[data-theme=dark] #approvals button.no{color:#fc8181;border-color:#fc8181}
-#approvals button:disabled{opacity:.5;cursor:default}
-#approvals .err{color:var(--coral);font-size:.85rem;margin-top:.4rem}
-[data-theme=dark] #approvals .err{color:#fc8181}
-#approvals .quiet{color:var(--muted);font-size:.88rem}
-button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+#approvals .q,#ctGuard .q{padding:.9rem;border-bottom:1px solid var(--grey)}
+#approvals .q:last-child,#ctGuard .q:last-child{border-bottom:0}
+#approvals .who,#ctGuard .who{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+#approvals .left,#ctGuard .left{margin-left:auto;font-family:var(--mono);font-size:.8rem;color:var(--muted)}
+#approvals .left.soon,#ctGuard .left.soon{color:var(--coral);font-weight:700}
+#approvals pre,#ctGuard pre{font-family:var(--mono);font-size:.82rem;background:var(--bg);border:1px solid var(--grey);border-radius:10px;padding:.6rem .7rem;margin:.6rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#approvals .careful,#ctGuard .careful{background:#fff7ed;color:#7b341e;border-radius:10px;padding:.45rem .7rem;margin-top:.6rem;font-size:.85rem}
+[data-theme=dark] #approvals .careful,#ctGuard .careful{background:#3a2a12;color:#fbd38d}
+#approvals .row,#ctGuard .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+#approvals input,#ctGuard input{font:inherit;font-size:.88rem;flex:1;min-width:180px;padding:.35rem .7rem;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink)}
+#approvals button.yes,#ctGuard button.yes{background:#0f6e78;color:#fff;border-color:#0f6e78}
+#approvals button.no,#ctGuard button.no{border-color:var(--coral);color:var(--coral)}
+[data-theme=dark] #approvals button.no,#ctGuard button.no{color:#fc8181;border-color:#fc8181}
+#approvals button:disabled,#ctGuard button:disabled{opacity:.5;cursor:default}
+#approvals .err,#ctGuard .err{color:var(--coral);font-size:.85rem;margin-top:.4rem}
+[data-theme=dark] #approvals .err,#ctGuard .err{color:#fc8181}
+#approvals .quiet,#ctGuard .quiet{color:var(--muted);font-size:.88rem}
+/* Control (--control): talk to an agent on the left, its guards on the right. */
+#chat{grid-column:1/-1;border:2px solid var(--amber)}
+#chat h2{flex-wrap:wrap}
+#chat h2 select{font:inherit;font-size:.88rem;font-weight:600;padding:.3rem .5rem;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink);max-width:100%}
+#chat h2 .right{margin-left:auto;display:flex;gap:.5rem;flex-wrap:wrap}
+#chat h2 button{font-size:.82rem}
+.talk{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr)}
+.talk>div{display:flex;flex-direction:column;min-height:340px}
+.talk>div+div{border-left:1px solid var(--grey)}
+@media(max-width:1000px){.talk{grid-template-columns:minmax(0,1fr)}.talk>div{min-height:0}.talk>div+div{border-left:0;border-top:1px solid var(--grey)}}
+.talk h3{font-size:.82rem;color:var(--muted);padding:.6rem .9rem 0}
+#ctLog,#ctGuard{flex:1;max-height:460px;overflow:auto;padding:.9rem;display:flex;flex-direction:column;gap:.6rem}
+#ctGuard{padding:.4rem 0 0;gap:0}
+#ctLog:empty::before{content:attr(data-empty);color:var(--muted);font-size:.9rem;margin:auto;text-align:center;max-width:32ch}
+.say{max-width:85%;padding:.55rem .8rem;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.92rem;background:var(--bg);border:1px solid var(--grey);align-self:flex-start}
+.say.me{align-self:flex-end;background:var(--tint);color:var(--tint-ink);border-color:var(--tint-line)}
+.say.bad{border-color:var(--coral);color:var(--coral)}[data-theme=dark] .say.bad{color:#fc8181}
+.say small{display:block;color:var(--faint);font-size:.74rem;margin-top:.25rem}
+#ctForm{display:flex;gap:.5rem;padding:.7rem .9rem;border-top:1px solid var(--grey);align-items:flex-end}
+#ctText{font:inherit;font-size:.92rem;flex:1;min-width:0;resize:vertical;min-height:2.5rem;max-height:10rem;padding:.5rem .7rem;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink)}
+#ctForm button.yes{background:#0f6e78;color:#fff;border-color:#0f6e78}
+#chat button:disabled{opacity:.5;cursor:default}
+#chat button.no{border-color:var(--coral);color:var(--coral)}[data-theme=dark] #chat button.no{color:#fc8181;border-color:#fc8181}
+#ctNote{padding:0 .9rem .6rem;font-size:.82rem;color:var(--muted)}#ctNote.err{color:var(--coral)}[data-theme=dark] #ctNote.err{color:#fc8181}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 /* Phones (and the embed on the website): the graph should be on screen
    without scrolling, so the header and the counters shrink. */
 @media(max-width:600px){
@@ -174,6 +198,21 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-
   <section class="card" id="approvals" hidden aria-labelledby="apTitle">
     <h2 id="apTitle">Waiting for you <span class="count" id="apCount" aria-live="polite"></span></h2>
     <div id="apBody"></div>
+  </section>
+  <section class="card" id="chat" hidden aria-labelledby="ctTitle">
+    <h2><span id="ctTitle">Talk to</span> <select id="ctPick" aria-label="Agent"></select> <span id="ctPhase"></span>
+      <span class="right"><button type="button" id="ctNew">New chat</button><button type="button" id="ctStop"></button></span></h2>
+    <div class="talk">
+      <div>
+        <div id="ctLog" role="log" aria-live="polite" aria-label="Conversation" tabindex="0" data-empty="Say something, and watch on the side what the agent's guards do about it."></div>
+        <form id="ctForm"><textarea id="ctText" rows="1" maxlength="50000" aria-label="Message" placeholder="Message (Enter sends, Shift+Enter for a new line)"></textarea><button class="yes" id="ctSend">Send</button></form>
+        <div id="ctNote" role="status"></div>
+      </div>
+      <div>
+        <h3>What the guards do</h3>
+        <div id="ctGuard" role="log" aria-live="polite" aria-label="What the guards do" tabindex="0"></div>
+      </div>
+    </div>
   </section>
   <div class="stats" id="stats"></div>
 
@@ -306,7 +345,7 @@ function renderGraph(s){
   var W = 230, H = 62, GAPY = 22, PADX = 30, PADY = 42, COLGAP = 150;
   var rows = Math.max.apply(null, cols.map(function(c){ return c.items.length; }));
   var width = PADX*2 + W*3 + COLGAP*2, height = PADY + rows*(H+GAPY) + 10;
-  var root = svg("svg", {viewBox:"0 0 "+width+" "+height, width:"100%", role:"img", "aria-label":"Orch Engine graph", style:"display:block;height:auto;max-width:"+width+"px;margin:0 auto"});
+  var root = svg("svg", {viewBox:"0 0 "+width+" "+height, width:"100%", role:"group", "aria-label":"Orch Engine graph", style:"display:block;height:auto;max-width:"+width+"px;margin:0 auto"});
   var pos = {};
   var edgeLayer = svg("g", {}), nodeLayer = svg("g", {});
   root.appendChild(edgeLayer); root.appendChild(nodeLayer);
@@ -396,6 +435,14 @@ function renderTabs(s){
 // Tool-call events (from the agents' tool guards).
 var KIND = {called:"ran", refused:"refused", held:"waiting", decided:"decision", recorded:"to review", "cut-off":"cut off", alert:"alert"};
 function autonomyText(a){ return a.autonomy ? a.autonomy + (a.declared ? " (declared " + a.declared + ")" : "") : ""; }
+function evID(e){ return e.time + e.agent + e.model + (e.kind || "") + (e.text || ""); }
+function evRow(e, fresh){
+  var labels = (e.labels||[]).concat((e.responseLabels||[]).map(function(l){ return l + " (response)"; }));
+  return el("div",{cls:"ev" + (fresh ? " flash" : "")},[
+    el("div",{cls:"top"},[el("span",{cls:"act " + (e.kind || e.action), text: e.kind ? KIND[e.kind] || e.kind : e.action === "audit_only" ? "audit" : e.action}), el("b",{text:e.agent}), el("span",{text:"→ " + e.model}), el("span",{cls:"t",text:new Date(e.time).toLocaleTimeString()})]),
+    e.kind ? el("div",{text:e.text}) : el("div",{}, labels.length ? labels.map(function(l){ return el("span",{cls:"lbl",text:l}); }) : [el("span",{text:"clean"})])
+  ]);
+}
 function renderAudit(s){
   var f = clear($("audit")), ev = (s.audit || []).slice().sort(function(a,b){ return b.time.localeCompare(a.time); });
   $("auditCount").textContent = ev.length ? ev.length : "";
@@ -404,12 +451,7 @@ function renderAudit(s){
     return;
   }
   ev.slice(0, 40).forEach(function(e){
-    var id = e.time + e.agent + e.model + (e.kind || "") + (e.text || "");
-    var labels = (e.labels||[]).concat((e.responseLabels||[]).map(function(l){ return l + " (response)"; }));
-    var row = el("div",{cls:"ev" + (state.seenAudit[id] ? "" : " flash")},[
-      el("div",{cls:"top"},[el("span",{cls:"act " + (e.kind || e.action), text: e.kind ? KIND[e.kind] || e.kind : e.action === "audit_only" ? "audit" : e.action}), el("b",{text:e.agent}), el("span",{text:"→ " + e.model}), el("span",{cls:"t",text:new Date(e.time).toLocaleTimeString()})]),
-      e.kind ? el("div",{text:e.text}) : el("div",{}, labels.length ? labels.map(function(l){ return el("span",{cls:"lbl",text:l}); }) : [el("span",{text:"clean"})])
-    ]);
+    var id = evID(e), row = evRow(e, !state.seenAudit[id]);
     state.seenAudit[id] = true;
     f.appendChild(row);
   });
@@ -424,6 +466,7 @@ function renderDetail(){
   if (!n){ b.appendChild(el("p",{text:"That object is gone.", style:"color:var(--muted)"})); return; }
   function kv(k, v, mono){ if (v == null || v === "" || (Array.isArray(v) && !v.length)) return; b.appendChild(el("div",{cls:"k",text:k})); b.appendChild(el("div",{cls:"v" + (mono ? " mono" : ""), text: Array.isArray(v) ? v.join(", ") : String(v)})); }
   b.appendChild(el("div",{style:"display:flex;gap:.5rem;align-items:center;flex-wrap:wrap"},[el("span",{cls:"badge",text:kind}), el("b",{text:name}), phaseEl(n.phase)]));
+  if (CT.on && kind === "agent") b.appendChild(el("div",{style:"margin-top:.6rem"},[button("talk-to", "", "Talk to it", false, function(){ $("ctPick").value = agentKey(n); pickAgent(agentKey(n)); $("chat").scrollIntoView({block:"start"}); $("ctText").focus(); })]));
   kv("Namespace", n.target === "docker" ? "docker (no namespace)" : ns);
   kv(kind === "model" ? "Repo" : "Image", n.source || n.image, true);
   kv("Endpoint", n.endpoint, true);
@@ -504,10 +547,15 @@ function timeLeft(iso){
   return s <= 0 ? "too late, refused" : "refused in " + (s >= 60 ? Math.floor(s/60) + "m " : "") + (s % 60) + "s if nobody answers";
 }
 function tick(){
-  Array.prototype.forEach.call(document.querySelectorAll("#approvals [data-expires]"), function(n){
+  Array.prototype.forEach.call(document.querySelectorAll("#approvals [data-expires], #ctGuard [data-expires]"), function(n){
     var iso = n.getAttribute("data-expires"); n.textContent = timeLeft(iso);
     n.className = "left" + (new Date(iso) - Date.now() < 30000 ? " soon" : "");
   });
+}
+// keepFocus remembers where the cursor is; call what it returns after a redraw.
+function keepFocus(){
+  var had = document.activeElement && document.activeElement.id, caret = had ? document.activeElement.selectionStart : null;
+  return function(){ var n = had && $(had); if (!n || n === document.activeElement) return; n.focus(); if (caret != null && n.setSelectionRange) n.setSelectionRange(caret, caret); };
 }
 function drawApprovals(force){
   var box = $("approvals"); box.hidden = false;
@@ -519,18 +567,22 @@ function drawApprovals(force){
   var now = JSON.stringify([agents, AP.err]);
   if (!force && now === AP.drawn){ tick(); return; }
   AP.drawn = now;
-  var had = document.activeElement && document.activeElement.id, caret = had && document.activeElement.selectionStart;
+  var back = keepFocus();
   $("apCount").textContent = n ? n + (n === 1 ? " call" : " calls") : "";
   var b = clear($("apBody"));
   if (AP.err) b.appendChild(el("div",{cls:"q"},[el("div",{cls:"err",role:"alert",text:AP.err})]));
+  // The agent in the chat shows its calls there, next to the conversation.
+  var beside = 0;
   agents.forEach(function(a){
     var who = a.namespace + "/" + a.agent;
+    if (CT.on && CT.key === "k8s/" + who){ beside = (a.waiting || []).length + (a.review || []).length + (a.alert ? 1 : 0) + (a.error ? 1 : 0); if (beside) return; }
     if (a.error) b.appendChild(el("div",{cls:"q"},[el("b",{text:who}), el("div",{cls:"err",text:a.error})]));
     if (a.alert) b.appendChild(alertRow(a, who));
     (a.waiting || []).forEach(function(c){ b.appendChild(callRow(a, who, c, true)); });
     (a.review || []).forEach(function(c){ b.appendChild(callRow(a, who, c, false)); });
   });
-  if (!n && !review && !AP.err) b.appendChild(el("div",{cls:"q quiet",text: agents.length ? "Nothing is waiting." : "No agent here has calls that wait for a person."}));
+  if (beside) b.appendChild(el("div",{cls:"q quiet",text:"The agent you're talking to needs you: see its chat below."}));
+  else if (!n && !review && !AP.err) b.appendChild(el("div",{cls:"q quiet",text: agents.length ? "Nothing is waiting." : "No agent here has calls that wait for a person."}));
   var done = [];
   agents.forEach(function(a){ (a.done || []).forEach(function(c){ done.push([a, c]); }); });
   done.sort(function(x, y){ return y[1].created.localeCompare(x[1].created); });
@@ -539,8 +591,9 @@ function drawApprovals(force){
       return el("div",{text: d[1].status + " · " + d[1].tools + " · " + d[0].agent + (d[1].by ? " · by " + d[1].by : "") + (d[1].reason ? ": " + d[1].reason : "")});
     }))));
   }
+  if (CT.on){ drawGuard(true); if (AP.err && !(state.snap.agents || []).some(function(a){ return a.target === "k8s"; })) box.hidden = true; }
   tick();
-  if (had && $(had)){ $(had).focus(); if (caret != null && $(had).setSelectionRange) $(had).setSelectionRange(caret, caret); }
+  back();
 }
 function alertRow(a, who){
   var k = who + "/alert";
@@ -577,14 +630,140 @@ function callRow(a, who, c, waiting){
 function approvalsLoop(){ Promise.resolve(pollApprovals()).then(function(){ if (AP.key) setTimeout(approvalsLoop, 3000); }); }
 function startApprovals(){
   if (AP.on) return; AP.on = true;
-  $("footMode").textContent = "Approving is on";
+  if (!CT.on) $("footMode").textContent = "Approving is on";
   setInterval(tick, 1000); approvalsLoop();
+}
+
+// ---------- chat, stop, resume (bairav dashboard --control) ----------
+// Conversations live in this page only: a reload forgets them.
+var CT = { on: false, key: "", talks: {}, options: "", sure: false, acting: "", note: "", bad: false, drawn: "" };
+function agentKey(a){ return a.target + "/" + (a.target === "docker" ? "docker" : a.namespace) + "/" + a.name; }
+function ctAgent(){ return ((state.snap && state.snap.agents) || []).filter(function(a){ return agentKey(a) === CT.key; })[0]; }
+function ctTalk(){ return CT.talks[CT.key] || (CT.talks[CT.key] = { msgs: [], events: [], seen: null, busy: null, err: "" }); }
+function ctRef(){ var p = CT.key.split("/"); return { target: p[0], namespace: p[1], agent: p[2] }; }
+function api(path, body, signal){
+  var o = { cache: "no-store", headers: { "X-Bairav-Key": AP.key }, signal: signal };
+  if (body){ o.method = "POST"; o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(body); }
+  return fetch(path, o).then(function(r){ return r.json().then(function(j){ if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; }); });
+}
+function startControl(){
+  if (CT.on) return; CT.on = true;
+  $("footMode").textContent = "You're in control";
+  $("ctPick").addEventListener("change", function(){ pickAgent($("ctPick").value); });
+  $("ctNew").addEventListener("click", function(){ var t = ctTalk(); if (t.busy) t.busy.abort(); delete CT.talks[CT.key]; CT.note = ""; drawChat(); activity(); $("ctText").focus(); });
+  $("ctStop").addEventListener("click", stopOrResume);
+  $("ctForm").addEventListener("submit", function(e){ e.preventDefault(); var t = ctTalk(); if (t.busy) t.busy.abort(); else send(); });
+  $("ctText").addEventListener("keydown", function(e){ if (e.key === "Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); if (!ctTalk().busy) send(); } });
+  activityLoop();
+}
+function pickAgent(k){ CT.key = k; CT.sure = false; CT.note = ""; CT.bad = false; drawChat(); drawApprovals(true); activity(); }
+// Called on every snapshot: agents come, go and change phase.
+function controlTick(s){
+  var agents = s.agents || [], keys = agents.map(agentKey);
+  $("chat").hidden = !agents.length && !CT.key;
+  var opts = JSON.stringify(keys);
+  if (opts !== CT.options){
+    CT.options = opts;
+    var pick = clear($("ctPick"));
+    agents.forEach(function(a){ pick.appendChild(el("option",{value: agentKey(a), text: (a.target === "docker" ? "docker" : a.namespace) + "/" + a.name})); });
+    if (keys.indexOf(CT.key) < 0){
+      var up = agents.filter(function(a){ return a.phase === "Ready"; })[0] || agents[0];
+      CT.key = up ? agentKey(up) : "";
+    }
+    pick.value = CT.key;
+  }
+  drawChat();
+}
+function drawChat(){
+  if (!CT.key) return;
+  var a = ctAgent(), t = ctTalk(), ready = a && a.phase === "Ready", r = ctRef();
+  if (!AP.key){ CT.note = "Open the dashboard with the link in your terminal: it has the key."; CT.bad = true; }
+  clear($("ctPhase")).appendChild(phaseEl(a ? a.phase : "gone"));
+  var stopped = a && a.phase === "Suspended", b = $("ctStop");
+  b.hidden = r.target !== "k8s" || !a; b.disabled = !!CT.acting || !AP.key; b.className = stopped ? "" : "no";
+  b.textContent = CT.acting || (stopped ? "Resume" : CT.sure ? "Yes, stop " + trunc(r.agent, 30) : "Stop agent…");
+  $("ctSend").textContent = t.busy ? "Stop waiting" : "Send";
+  $("ctSend").disabled = !AP.key || (!t.busy && !ready);
+  $("ctText").disabled = !AP.key;
+  var note = CT.note || (!a ? "This agent is gone." : stopped ? "It's stopped. Resume it to talk." : !ready ? "It isn't ready: " + (a.message || a.phase) : t.busy ? "Working… it can take a while, longer when one of its calls waits for you." : "Not saved: a reload starts over.");
+  $("ctNote").textContent = note; $("ctNote").className = CT.bad ? "err" : "";
+  // The log is only redrawn when it changed, so text can be selected in it.
+  var now = CT.key + t.msgs.length + (t.busy ? "b" : "");
+  if (now !== CT.drawn){
+    CT.drawn = now;
+    var log = clear($("ctLog"));
+    t.msgs.forEach(function(m){
+      log.appendChild(el("div",{cls:"say" + (m.role === "user" ? " me" : "") + (m.bad ? " bad" : "")},[m.content, m.ms ? el("small",{text:(m.ms/1000).toFixed(1) + " s"}) : null]));
+    });
+    if (t.busy) log.appendChild(el("div",{cls:"say",text:"…", "aria-label":"waiting for the agent"}));
+    log.scrollTop = log.scrollHeight;
+  }
+  drawGuard();
+}
+function send(){
+  var text = $("ctText").value.trim(), t = ctTalk(), a = ctAgent();
+  if (!text || t.busy || !AP.key || !a || a.phase !== "Ready") return;
+  $("ctText").value = ""; CT.note = ""; CT.bad = false;
+  t.msgs.push({ role: "user", content: text });
+  t.busy = new AbortController();
+  var body = ctRef(), mine = t;
+  // What failed isn't part of the conversation, and neither is the question it answered.
+  body.messages = mine.msgs.filter(function(m, i){ var n = mine.msgs[i+1]; return !m.bad && !(n && n.bad); }).map(function(m){ return { role: m.role, content: m.content }; });
+  drawChat(); activity();
+  api("/api/chat", body, t.busy.signal).then(function(j){ mine.msgs.push({ role: "assistant", content: j.reply, ms: j.latencyMs }); },
+    function(e){ mine.msgs.push({ role: "assistant", bad: true, content: e.name === "AbortError" ? "You stopped waiting. The agent may still be working on it." : e.message }); })
+    .then(function(){ mine.busy = null; drawChat(); activity(); });
+}
+function stopOrResume(){
+  var a = ctAgent(), body = ctRef(), stopped = a && a.phase === "Suspended";
+  if (!a || CT.acting) return;
+  if (!stopped && !CT.sure){ CT.sure = true; drawChat(); setTimeout(function(){ CT.sure = false; drawChat(); }, 5000); return; }
+  CT.sure = false; CT.note = ""; CT.bad = false; CT.acting = stopped ? "Resuming…" : "Stopping…"; drawChat();
+  body.action = stopped ? "resume" : "stop"; body.reason = "";
+  api("/api/agent", body).then(function(){ CT.note = stopped ? "Resumed: it's starting." : "Stopped: no Pod is left, and none comes back until you resume it."; }, function(e){ CT.note = e.message; CT.bad = true; })
+    .then(function(){ CT.acting = ""; drawChat(); });
+}
+// What this agent's guards logged since the chat was opened.
+function activity(){
+  if (!CT.key || !AP.key) return Promise.resolve();
+  var r = ctRef(), t = ctTalk();
+  return api("/api/activity?target=" + r.target + "&namespace=" + encodeURIComponent(r.namespace) + "&agent=" + encodeURIComponent(r.agent)).then(function(j){
+    var first = !t.seen; t.seen = t.seen || {}; t.err = "";
+    j.events.slice().sort(function(a, b){ return a.time.localeCompare(b.time); }).forEach(function(e){
+      var id = evID(e); if (t.seen[id]) return;
+      t.seen[id] = true; if (!first) t.events.push(e);
+    });
+    if (t.events.length > 200) t.events = t.events.slice(-200);
+  }, function(e){ t.err = e.message; }).then(function(){ drawGuard(); });
+}
+function activityLoop(){ activity().then(function(){ setTimeout(activityLoop, CT.key && ctTalk().busy ? 1500 : 4000); }); }
+function drawGuard(force){
+  if (!CT.key) return;
+  var t = ctTalk(), r = ctRef(), who = r.namespace + "/" + r.agent, g = $("ctGuard");
+  var q = r.target === "k8s" ? (AP.agents || []).filter(function(a){ return a.namespace === r.namespace && a.agent === r.agent; })[0] : null;
+  var now = CT.key + JSON.stringify([t.events.length, t.err, q ? [q.alert, q.waiting, q.review, q.error] : 0]);
+  if (!force && now === CT.guard) return;
+  CT.guard = now;
+  var back = keepFocus(), top = g.scrollTop;
+  clear(g);
+  if (t.err) g.appendChild(el("div",{cls:"q"},[el("div",{cls:"err",text:t.err})]));
+  if (q){
+    if (q.error) g.appendChild(el("div",{cls:"q"},[el("div",{cls:"err",text:q.error})]));
+    if (q.alert) g.appendChild(alertRow(q, who));
+    (q.waiting || []).forEach(function(c){ g.appendChild(callRow(q, who, c, true)); });
+    (q.review || []).forEach(function(c){ g.appendChild(callRow(q, who, c, false)); });
+  }
+  t.events.slice().reverse().forEach(function(e){ g.appendChild(evRow(e, false)); });
+  if (!g.firstChild) g.appendChild(el("div",{cls:"empty",text: r.target === "docker" ? "On docker the guards log to their own containers: docker logs." : "Nothing yet. Tool calls, DLP hits and calls that wait for you show up here."}));
+  g.scrollTop = top;
+  tick(); back();
 }
 
 // ---------- live polling ----------
 function poll(){
   fetch("/api/snapshot", {cache:"no-store"}).then(function(r){ return r.json(); }).then(function(s){
     state.snap = s; render();
+    if (s.canControl){ startControl(); controlTick(s); }
     if (s.canApprove) startApprovals();
   }).catch(function(err){
     if (!state.snap) state.snap = {models:[],skills:[],agents:[],dlpPolicies:[],grants:[],audit:[],warnings:["dashboard API unreachable: " + err]};
