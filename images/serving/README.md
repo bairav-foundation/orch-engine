@@ -9,7 +9,7 @@ docker build -t bairav/serving:laptop -f images/serving/Dockerfile images/servin
 ```
 
 Multi-stage:
-1. **builder** — Debian slim + build-essential + cmake; clones `llama.cpp` at the pinned `LLAMA_CPP_TAG` and compiles `llama-server`.
+1. **builder** — Debian slim + build-essential + cmake; clones `llama.cpp` at the pinned `LLAMA_CPP_TAG`, checks that it's `LLAMA_CPP_COMMIT`, and compiles `llama-server` without its shell tools, MCP launcher, router and chat UI.
 2. **runtime** — Debian slim + curl + jq + the single binary + the entrypoint script. Runs as non-root user `bairav` (uid 10001).
 
 ## Footprint goal
@@ -35,11 +35,15 @@ The container reads its config from environment variables — no flags. The K8s 
 | Env var | Required | Default | What it does |
 |---------|----------|---------|--------------|
 | `BAIRAV_REPO` | yes | — | HF repo slug, e.g. `Qwen/Qwen2.5-0.5B-Instruct-GGUF` |
-| `BAIRAV_FILE` | no | smallest `.gguf` in repo | Specific file path inside the repo |
+| `BAIRAV_FILE` | no | the Q4_K_M `.gguf`, or the smallest model file | Specific file path inside the repo |
 | `BAIRAV_PORT` | no | `8080` | TCP bind port |
 | `BAIRAV_HOST` | no | `0.0.0.0` | Bind address (use `0.0.0.0` inside containers) |
-| `BAIRAV_CTX_SIZE` | no | backend default | Context window in tokens |
-| `BAIRAV_MODELS_DIR` | no | `/models` | Cache dir; mount a PVC here for persistence |
+| `BAIRAV_CTX_SIZE` | no | `4096` | Context window in tokens. More needs more memory |
+| `BAIRAV_PARALLEL` | no | `1` | Requests served at once; they share the context window's memory |
+| `BAIRAV_REASONING` | no | `auto` | `on`, `off`, or `auto`: whether the model thinks before it answers. `auto` is what its chat template says |
+| `BAIRAV_MODELS_DIR` | no | `/models` | Cache dir; mount a volume here for persistence (`spec.cache` does it for you) |
+| `BAIRAV_CACHE_ROOT` | no | | With a volume shared by several models: delete the oldest `REPO@REVISION` directories under it when a download doesn't fit |
+| `BAIRAV_CACHE_KEEP_LAST` | no | `0` | `1` = never delete the most recently used of those |
 | `HF_TOKEN` | no | — | Auth for gated/private repos |
 
 ## Smoke test outside K8s

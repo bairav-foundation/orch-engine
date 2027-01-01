@@ -110,8 +110,11 @@ func Lint(bp *Blueprint) []Finding {
 			if s.DLP == nil {
 				errf(f+".accessTokenSecret", "ASI08", "the model's DLP proxy checks the token, so it needs spec.dlp")
 			}
-		} else if ag.Budget != nil {
-			warnf(f+".accessTokenSecret", "ASI08", "without an access token the agent can call %s directly and skip its budget", m.Name)
+		} else if ag.Budget != nil && !m.AgentsOnly {
+			warnf(f+".agentsOnly", "ASI08", "without it the agent can call %s directly and skip its budget", m.Name)
+		}
+		if m.AgentsOnly && s.DLP == nil {
+			errf(f+".agentsOnly", "ASI08", "the model's DLP proxy checks who's calling, so it needs spec.dlp")
 		}
 		if prev, dup := names["model/"+m.Name]; dup {
 			errf(f+".name", "", "duplicate model name (also %s)", prev)
@@ -146,8 +149,8 @@ func Lint(bp *Blueprint) []Finding {
 			if len(r.Approve) > 0 && level != 1 && level != 2 && (ag.Approvals == nil || ag.Approvals.ApproverSecret == "") {
 				errf("spec.agent.approvals.approverSecret", "ASI09", "%s.approve makes calls wait for a person, but nobody can approve without an approver Secret", f+".tools")
 			}
-			if sk.AccessTokenSecret == "" && okLevel && level == 3 {
-				warnf(f+".accessTokenSecret", "ASI03", "without an access token the agent can call %s directly and skip these tool rules", sk.Name)
+			if sk.AccessTokenSecret == "" && !sk.AgentsOnly && okLevel && level == 3 {
+				warnf(f+".agentsOnly", "ASI03", "without it the agent can call %s directly and skip these tool rules", sk.Name)
 			}
 		}
 		if sk.AccessTokenSecret != "" {
@@ -157,8 +160,11 @@ func Lint(bp *Blueprint) []Finding {
 			if s.DLP == nil && sk.URL == "" {
 				errf(f+".accessTokenSecret", "ASI03", "the Skill's MCP proxy checks the token, so it needs spec.dlp")
 			}
-		} else if okLevel && level <= 2 {
-			warnf(f+".accessTokenSecret", "ASI03", "without an access token the agent can call %s directly and skip its autonomy level", sk.Name)
+		} else if okLevel && level <= 2 && !sk.AgentsOnly {
+			warnf(f+".agentsOnly", "ASI03", "without it the agent can call %s directly and skip its autonomy level", sk.Name)
+		}
+		if sk.AgentsOnly && s.DLP == nil && sk.URL == "" {
+			errf(f+".agentsOnly", "ASI03", "the Skill's MCP proxy checks who's calling, so it needs spec.dlp")
 		}
 		if prev, dup := names["skill/"+sk.Name]; dup {
 			errf(f+".name", "", "duplicate skill name (also %s)", prev)
@@ -175,6 +181,11 @@ func Lint(bp *Blueprint) []Finding {
 		}
 		if !attachModes[s.DLP.Attachments] {
 			errf("spec.dlp.attachments", "", "%q: use audit, block, scan or redact", s.DLP.Attachments)
+		}
+		switch s.DLP.Instructions {
+		case "", "off", "audit", "redact":
+		default:
+			errf("spec.dlp.instructions", "", "%q: use off, audit or redact", s.DLP.Instructions)
 		}
 		if len(s.DLP.Packs) == 0 && len(s.DLP.CustomRules) == 0 {
 			errf("spec.dlp", "", "a DLP policy needs packs or customRules")

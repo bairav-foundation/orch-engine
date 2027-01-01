@@ -48,7 +48,13 @@ var dashboardCmd = &cobra.Command{
 policies, AccessGrants and live DLP decisions, across the k8s and docker
 targets. It refreshes every 3 seconds and changes nothing.
 
+With --approve you can also decide the tool calls that wait for a person, in
+the browser instead of with bairav agent approvals. It needs what that command
+needs (pods/proxy and the approver token), works on loopback only, and only
+through the link it prints: the link has a key that is new on every start.
+
   bairav dashboard                    # http://127.0.0.1:7777
+  bairav dashboard --approve          # and approve or deny waiting calls
   bairav dashboard --demo             # scripted walkthrough, no cluster needed
   bairav dashboard --export-demo out  # write the demo as one static HTML file`,
 	RunE: runDashboard,
@@ -58,6 +64,8 @@ func init() {
 	dashboardCmd.Flags().String("listen", "127.0.0.1:7777", "address to serve on (keep it on loopback unless you know why)")
 	dashboardCmd.Flags().Bool("demo", false, "serve the scripted demo instead of live data")
 	dashboardCmd.Flags().String("export-demo", "", "write the demo as a self-contained index.html into this directory and exit")
+	dashboardCmd.Flags().Bool("approve", false, "decide waiting tool calls in the browser (loopback only)")
+	dashboardCmd.Flags().String("by", "", "with --approve: who is deciding (default: your OS user name)")
 	dashboardCmd.Flags().Bool("no-k8s", false, "skip Kubernetes (docker only)")
 	dashboardCmd.Flags().Bool("no-docker", false, "skip docker (Kubernetes only)")
 	rootCmd.AddCommand(dashboardCmd)
@@ -79,21 +87,40 @@ func runDashboard(cmd *cobra.Command, _ []string) error {
 	noK8s, _ := cmd.Flags().GetBool("no-k8s")
 	noDocker, _ := cmd.Flags().GetBool("no-docker")
 
-	h, err := dashboard.Handler(dashboard.Options{
-		Demo: demo,
-		Snapshot: func(ctx context.Context) dashboard.Snapshot {
-			return buildSnapshot(ctx, !noK8s, !noDocker)
-		},
-	})
-	if err != nil {
-		return err
-	}
+	approve, _ := cmd.Flags().GetBool("approve")
 
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
 		return fmt.Errorf("--listen %q: %w", listen, err)
 	}
-	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+	ip := net.ParseIP(host)
+	loopback := host == "localhost" || (ip != nil && ip.IsLoopback())
+
+	opts := dashboard.Options{
+		Demo: demo,
+		Snapshot: func(ctx context.Context) dashboard.Snapshot {
+			s := buildSnapshot(ctx, !noK8s, !noDocker)
+			s.CanApprove = approve
+			return s
+		},
+	}
+	can, link := "read-only", "http://"+listen
+	if approve {
+		if err := canApproveHere(loopback, demo, noK8s); err != nil {
+			return err
+		}
+		if opts.Key, err = dashboard.NewKey(); err != nil {
+			return err
+		}
+		by := decider(cmd)
+		opts.Approver = &dashboardApprover{by: by, out: out}
+		can, link = "approving as "+by, link+"/#key="+opts.Key
+	}
+	h, err := dashboard.Handler(opts)
+	if err != nil {
+		return err
+	}
+	if !loopback {
 		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ listening on %s: anyone who can reach it sees what your kubeconfig sees (read-only).\n", listen)
 	} else {
 		h = dashboard.LoopbackOnly(h) // DNS-rebinding guard
@@ -113,9 +140,26 @@ func runDashboard(cmd *cobra.Command, _ []string) error {
 	if demo {
 		mode = "demo"
 	}
-	fmt.Fprintf(out, "bairav dashboard %s (%s, read-only)\n  open: http://%s\n  Ctrl-C to stop\n", version, mode, listen)
+	fmt.Fprintf(out, "bairav dashboard %s (%s, %s)\n  open: %s\n", version, mode, can, link)
+	if approve {
+		fmt.Fprintln(out, "  Anyone with this link on this machine can approve; don't share it.")
+	}
+	fmt.Fprintln(out, "  Ctrl-C to stop")
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("dashboard: %w", err)
+	}
+	return nil
+}
+
+// canApproveHere refuses --approve where it can't be safe or can't work.
+func canApproveHere(loopback, demo, noK8s bool) error {
+	switch {
+	case !loopback:
+		return errors.New("--approve works on loopback only: over the network the key would travel in the clear; use --listen 127.0.0.1:7777 and an SSH tunnel")
+	case demo:
+		return errors.New("--approve needs a cluster; the demo has nothing to approve")
+	case noK8s:
+		return errors.New("--approve needs Kubernetes: drop --no-k8s")
 	}
 	return nil
 }

@@ -93,6 +93,8 @@ func init() {
 			"over JSON or SSE; --upstream is the MCP server's base URL, direction defaults to both (env BAIRAV_DLP_MODE=mcp)")
 	dlpServeCmd.Flags().String("attachments", "audit",
 		"images, PDFs, audio and files: audit (forward and record) | block (refuse with 403) | scan (read images and PDFs, block on a hit) | redact (read them, black out hits in images) (env BAIRAV_DLP_ATTACHMENTS)")
+	dlpServeCmd.Flags().String("instructions", "off",
+		"a reply that repeats the system prompt: off | audit (record it) | redact (black it out) (env BAIRAV_DLP_INSTRUCTIONS)")
 	dlpServeCmd.Flags().String("metrics-listen", "",
 		"serve Prometheus metrics (counts only, never data) on this address, e.g. :9464; empty = off (env BAIRAV_DLP_METRICS_LISTEN)")
 	dlpServeCmd.Flags().Int("budget-rpm", 0,
@@ -113,8 +115,9 @@ var dlpServeCmd = &cobra.Command{
 	Use:   "serve",
 	Short: "Run the DLP HTTP proxy in front of a model endpoint",
 	Long: `Start an HTTP proxy that inspects /v1/chat/completions, /v1/completions,
-and /v1/embeddings before forwarding to the upstream model. Stream responses
-are passed through unchanged. Every decision is written to the audit log.
+and /v1/embeddings before forwarding to the upstream model. With --direction
+response or both it also redacts replies, streamed or not. Every decision is
+written to the audit log.
 
 Typical flow:
   # Terminal 1: deploy a model (default docker target)
@@ -149,6 +152,7 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 		"audit-matches":         "BAIRAV_DLP_AUDIT_MATCHES",
 		"upstream-health":       "BAIRAV_DLP_UPSTREAM_HEALTH",
 		"attachments":           "BAIRAV_DLP_ATTACHMENTS",
+		"instructions":          "BAIRAV_DLP_INSTRUCTIONS",
 		"ocr-url":               "BAIRAV_DLP_OCR_URL",
 		"metrics-listen":        "BAIRAV_DLP_METRICS_LISTEN",
 		"budget-rpm":            "BAIRAV_DLP_BUDGET_RPM",
@@ -333,6 +337,14 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 	if !ok {
 		return fmt.Errorf("--attachments %q: use audit, block, scan or redact", attachmentsFlag)
 	}
+	instructionsFlag, _ := cmd.Flags().GetString("instructions")
+	instructions, ok := dlp.ParseInstructionMode(instructionsFlag)
+	if !ok {
+		return fmt.Errorf("--instructions %q: use off, audit or redact", instructionsFlag)
+	}
+	if instructions != dlp.InstructionsOff && (mcpMode || guardrailMode) {
+		return fmt.Errorf("--instructions works on model traffic only: it needs to see a request and its reply, so not with --mcp or --litellm-guardrail")
+	}
 	var ocr dlp.OCR
 	if attachments == dlp.AttachmentsScan || attachments == dlp.AttachmentsRedact {
 		u, _ := cmd.Flags().GetString("ocr-url")
@@ -358,13 +370,24 @@ func runDLPServe(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	// spec.agentsOnly: the proxy checks each caller's own identity, a guard
+	// shows its agent's.
+	var callers *dlp.Callers
+	if f := strings.TrimSpace(os.Getenv("BAIRAV_CALLERS_FILE")); f != "" {
+		if callers, err = dlp.NewCallers(f); err != nil {
+			return err
+		}
+	}
 	cfg := dlp.Config{
+		Callers:       callers,
+		Identity:      dlp.IdentityFile(strings.TrimSpace(os.Getenv("BAIRAV_IDENTITY_FILE"))),
 		RequireToken:  requireToken,
 		SendToken:     sendToken,
 		AgentID:       os.Getenv("BAIRAV_AGENT_ID"),
 		Budget:        budget,
 		Metrics:       metrics,
 		Attachments:   attachments,
+		Instructions:  instructions,
 		OCR:           ocr,
 		Provider:      provider,
 		APIKey:        apiKey,

@@ -181,23 +181,28 @@ func isBinaryBlob(s string) bool {
 	return strings.HasPrefix(s, "data:") && strings.Contains(s[:min(len(s), 100)], ";base64,")
 }
 
-// walk scans and (where the effective action says so) redacts every
+// walk redacts every string under v with the policy's detectors.
+func (p *Proxy) walk(v interface{}, responseSide bool, hits *[]Hit, changed *bool) interface{} {
+	return walkStrings(v, p.detectors, p.cfg.Action, responseSide, hits, changed)
+}
+
+// walkStrings scans and (where the effective action says so) redacts every
 // string under v, in place. responseSide applies response semantics:
 // everything but audit_only is redacted (see inspectResponse).
-func (p *Proxy) walk(v interface{}, responseSide bool, hits *[]Hit, changed *bool) interface{} {
+func walkStrings(v interface{}, detectors []Detector, action Action, responseSide bool, hits *[]Hit, changed *bool) interface{} {
 	switch t := v.(type) {
 	case string:
 		if isBinaryBlob(t) {
 			return t
 		}
-		hs := Scan(t, p.detectors)
+		hs := Scan(t, detectors)
 		if len(hs) == 0 {
 			return t
 		}
 		*hits = append(*hits, hs...)
 		var red []Hit
 		for _, h := range hs {
-			a := effectiveAction(h, p.cfg.Action)
+			a := effectiveAction(h, action)
 			if a == ActionRedact || (responseSide && a == ActionBlock) {
 				red = append(red, h)
 			}
@@ -218,36 +223,28 @@ func (p *Proxy) walk(v interface{}, responseSide bool, hits *[]Hit, changed *boo
 			if k == "data" && t["type"] == "base64" {
 				continue
 			}
-			t[k] = p.walk(val, responseSide, hits, changed)
+			t[k] = walkStrings(val, detectors, action, responseSide, hits, changed)
 		}
 		return t
 	case []interface{}:
 		for i, val := range t {
-			t[i] = p.walk(val, responseSide, hits, changed)
+			t[i] = walkStrings(val, detectors, action, responseSide, hits, changed)
 		}
 		return t
 	}
 	return v
 }
 
-// walkBody walks selected top-level keys of a JSON object body (all keys
-// when keys is nil) and re-marshals when something was redacted.
-func (p *Proxy) walkBody(body []byte, responseSide bool, keys ...string) ([]byte, []Hit) {
+// walkBody redacts every string of a request body and re-marshals it when
+// something changed.
+func (p *Proxy) walkBody(body []byte) ([]byte, []Hit) {
 	var payload map[string]interface{}
 	if err := decodeJSON(body, &payload); err != nil {
 		return body, nil
 	}
 	var hits []Hit
 	changed := false
-	if keys == nil {
-		p.walk(payload, responseSide, &hits, &changed)
-	} else {
-		for _, k := range keys {
-			if v, ok := payload[k]; ok {
-				payload[k] = p.walk(v, responseSide, &hits, &changed)
-			}
-		}
-	}
+	p.walk(payload, false, &hits, &changed)
 	if !changed {
 		return body, hits
 	}
@@ -256,12 +253,6 @@ func (p *Proxy) walkBody(body []byte, responseSide bool, keys ...string) ([]byte
 		return body, hits
 	}
 	return out, hits
-}
-
-// inspectResponseMessages handles a non-streaming /v1/messages reply:
-// content[] text blocks and tool_use inputs.
-func (p *Proxy) inspectResponseMessages(body []byte) ([]byte, []Hit) {
-	return p.walkBody(body, true, "content")
 }
 
 // validJSONObject reports whether body is a JSON object (gateway mode

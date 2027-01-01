@@ -170,23 +170,23 @@ spec:
                           maxLength: 256
                           pattern: '^[^()]+$'
                       approve:
-                        description: Every call waits for a person, whatever the level.
+                        description: Every call waits for a person, whatever the level. A condition narrows it, like refund_order(amount > 50), refund_order(sum amount > 500/day) or send_email(count > 100/hour).
                         type: array
                         maxItems: 100
                         items:
                           type: string
                           minLength: 1
                           maxLength: 256
-                          pattern: '^[^()]+(\([ ]*[A-Za-z0-9_.-]+[ ]*(>=|<=|!=|>|<|=)[^()]+\))?[ ]*$'
+                          pattern: '^[^()]+(\([ ]*(sum[ ]+)?[A-Za-z0-9_.-]+[ ]*(>=|<=|!=|>|<|=)[^()]+\))?[ ]*$'
                       deny:
-                        description: Never listed, always refused.
+                        description: Never listed, always refused. Takes the same conditions as approve.
                         type: array
                         maxItems: 100
                         items:
                           type: string
                           minLength: 1
                           maxLength: 256
-                          pattern: '^[^()]+(\([ ]*[A-Za-z0-9_.-]+[ ]*(>=|<=|!=|>|<|=)[^()]+\))?[ ]*$'
+                          pattern: '^[^()]+(\([ ]*(sum[ ]+)?[A-Za-z0-9_.-]+[ ]*(>=|<=|!=|>|<|=)[^()]+\))?[ ]*$'
                       outside:
                         description: Tools whose results come from people you don't know, like mail or web pages. After a call to one, every tool call that isn't read-only waits for a person for 30 minutes.
                         type: array

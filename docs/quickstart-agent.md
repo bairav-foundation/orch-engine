@@ -48,8 +48,8 @@ bairav model deploy Qwen/Qwen2.5-0.5B-Instruct-GGUF --target k8s
 **2. Bring up the Skills.**
 
 ```bash
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --name echo --target k8s
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --name search --target k8s
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --name echo --target k8s
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --name search --target k8s
 # both Ready — same demo image, two Skill CRs. See examples/mcp-echo/README.md for the image.
 ```
 

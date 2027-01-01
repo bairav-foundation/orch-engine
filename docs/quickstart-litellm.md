@@ -21,7 +21,7 @@ docker run --rm -p 127.0.0.1:8091:8090 \
   -e BAIRAV_DLP_MODE=litellm-guardrail \
   -e BAIRAV_DLP_PACK=global-safe,india \
   -e BAIRAV_DLP_AUDIT=- \
-  ghcr.io/bairav-foundation/dlp:v0.2.0
+  ghcr.io/bairav-foundation/dlp:v0.4.0
 ```
 
 To require a token, set `BAIRAV_DLP_CLIENT_TOKENS` (16+ characters) on the guardrail and put the same value in LiteLLM's `api_key`.
@@ -71,5 +71,5 @@ The default action is `redact`; change it with `--action block` or per rule in a
 
 ## Limits
 
-- Images aren't inspected.
-- LiteLLM decides which parts of a request it sends as `texts`; fields it doesn't extract aren't seen. When you control the traffic path, the Orch Engine proxy or gateway scans every string in the request instead.
+- Images are read only with `--attachments scan`, and an image with a hit blocks the request; otherwise they're recorded as uninspected.
+- LiteLLM decides which parts of a request and a reply it sends: texts, images and tool calls. Tool definitions aren't scanned here, and whether a model's reasoning is included depends on your LiteLLM version. When you control the traffic path, the Orch Engine proxy or gateway scans every string instead.

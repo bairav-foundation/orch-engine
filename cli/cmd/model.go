@@ -90,7 +90,7 @@ func init() {
 	modelDeployCmd.Flags().String("namespace", "default",
 		"Kubernetes namespace to deploy into (k8s target only)")
 	modelDeployCmd.Flags().StringP("file", "f", "",
-		"specific file in the repo to serve (default: smallest GGUF)")
+		"specific file in the repo to serve (default: the Q4_K_M file, or the smallest GGUF)")
 	addPinFlags(modelDeployCmd)
 	modelDeployCmd.Flags().Int("port", 8080,
 		"host-side port for the model endpoint (docker target) or Service port (k8s target)")
@@ -115,6 +115,8 @@ func init() {
 
 	modelDeployCmd.Flags().String("access-secret", "",
 		"k8s target: Secret holding an access token, as NAME:KEY; the model then only answers its agents' DLP sidecars, or callers with the token (needs --dlp-ref, or a cloud provider)")
+	modelDeployCmd.Flags().Bool("agents-only", false,
+		"k8s target: the model only answers the agents that reference it, each with its own token that the cluster signs; nothing to create (needs --dlp-ref, or a cloud provider). Kept on later deploys unless you pass --agents-only=false")
 	modelDeployCmd.Flags().String("dlp-ref", "",
 		"name of a DLPPolicy (same namespace) to enforce inside the Model Pod; the model is then reachable only through DLP. "+
 			"Kept on later deploys unless you pass --dlp-ref \"\" (k8s target only)")
@@ -123,6 +125,12 @@ func init() {
 		"k8s target: inference engine, llama-server (default, CPU, GGUF) | vllm (experimental: GPU, safetensors repos). Kept on later deploys unless passed")
 	modelDeployCmd.Flags().Int("gpus", 0,
 		"k8s target, --backend vllm: GPUs per Pod (nvidia.com/gpu; default 1)")
+
+	modelDeployCmd.Flags().String("cache", "",
+		"k8s target: keep the weights on a volume, so a restarted Pod doesn't download them again: a size like 20Gi, or auto (2.5 times the file). "+
+			"Kept on later deploys unless you pass --cache \"\"")
+	modelDeployCmd.Flags().String("cache-class", "",
+		"with --cache: StorageClass of the volume (default: the cluster's)")
 
 	addCloudFlags(modelDeployCmd) // --provider openai|anthropic|openai-compatible
 
@@ -228,12 +236,12 @@ func runModelPull(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// smallestGGUF returns a pointer to the smallest *.gguf file in the list, or nil.
+// smallestGGUF returns a pointer to the smallest model file in the list, or nil.
 func smallestGGUF(files []hf.RepoFile) *hf.RepoFile {
 	var best *hf.RepoFile
 	for i := range files {
 		f := files[i]
-		if !strings.HasSuffix(strings.ToLower(f.Path), ".gguf") {
+		if !hf.IsModelFile(f.Path) {
 			continue
 		}
 		if best == nil || f.Size < best.Size {
@@ -684,6 +692,13 @@ func runModelDeploy(cmd *cobra.Command, args []string) error {
 		os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	if flagChanged(cmd, "agents-only") && target != "k8s" {
+		return fmt.Errorf("--agents-only is for --target k8s: Kubernetes signs the agents' tokens")
+	}
+	if err := checkCacheFlags(cmd, target, cloud.isCloud()); err != nil {
+		return err
+	}
+
 	if cloud.isCloud() {
 		dlpAction, _ := cmd.Flags().GetString("dlp-action")
 		switch target {
@@ -732,7 +747,7 @@ func runModelDeploy(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			m.Spec.File, m.Spec.Revision, m.Spec.SHA256 = ref.File, ref.Revision, ref.SHA256
-			return nil
+			return applyCacheFlags(cmd, &m.Spec, ref.size)
 		}
 		return deployToK8s(ctx, cmd, name, namespace, repo, file, image, port, ctxSize, wait, timeout, mutate)
 	}
@@ -865,6 +880,10 @@ func deployToK8s(ctx context.Context, cmd *cobra.Command, name, namespace, repo,
 		}
 	}
 
+	if flagChanged(cmd, "agents-only") {
+		desired.Spec.AgentsOnly, _ = cmd.Flags().GetBool("agents-only")
+	}
+
 	var existing orchv1alpha1.Model
 	key := types.NamespacedName{Name: name, Namespace: namespace}
 	err = c.Get(ctx, key, &existing)
@@ -887,6 +906,10 @@ func deployToK8s(ctx context.Context, cmd *cobra.Command, name, namespace, repo,
 			desired.Spec.AccessTokenSecretRef = existing.Spec.AccessTokenSecretRef
 			fmt.Fprintln(out, "Keeping the access token (pass --access-secret \"\" to remove it)")
 		}
+		if existing.Spec.AgentsOnly && !flagChanged(cmd, "agents-only") {
+			desired.Spec.AgentsOnly = true
+			fmt.Fprintln(out, "Keeping agents-only (pass --agents-only=false to open it up)")
+		}
 		// Same for the backend: a plain redeploy of a vLLM model stays on vLLM.
 		if !flagChanged(cmd, "backend") && existing.Spec.Backend == orchv1alpha1.ModelBackendVLLM && !desired.Spec.IsCloud() {
 			desired.Spec.Backend = existing.Spec.Backend
@@ -894,6 +917,12 @@ func deployToK8s(ctx context.Context, cmd *cobra.Command, name, namespace, repo,
 				desired.Spec.Resources = existing.Spec.Resources
 			}
 			fmt.Fprintln(out, "Keeping backend vllm (pass --backend llama-server to switch)")
+		}
+		if existing.Spec.Cache != nil && !flagChanged(cmd, "cache") {
+			desired.Spec.Cache = existing.Spec.Cache
+			if !desired.Spec.IsCloud() {
+				fmt.Fprintf(out, "Keeping the %s cache volume (pass --cache \"\" to stop using it)\n", existing.Spec.Cache.Size)
+			}
 		}
 		existing.Spec = desired.Spec
 		if err := c.Update(ctx, &existing); err != nil {
@@ -920,8 +949,8 @@ var modelUndeployCmd = &cobra.Command{
 	Short: "Tear down a deployed model (Docker Compose or Kubernetes)",
 	Long: `Remove a deployment. With --target docker (default), runs
 'docker compose down -v' on the stack and removes ~/.bairav/compose/<name>/.
-With --target k8s, deletes the Model CR; the operator cascades the Deployment
-and Service.
+With --target k8s, deletes the Model CR, and with it the Deployment, the
+Service and the cache volume (--cache), if it has one.
 
 Example:
   bairav model undeploy qwen2-5-0-5b-instruct-gguf
@@ -1418,7 +1447,7 @@ func pickPrimaryGGUF(files []hf.CachedFile) string {
 	var best string
 	var bestSize int64
 	for _, f := range files {
-		if !strings.HasSuffix(strings.ToLower(f.Path), ".gguf") {
+		if !hf.IsModelFile(f.Path) {
 			continue
 		}
 		if best == "" || f.Size < bestSize {

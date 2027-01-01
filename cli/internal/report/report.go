@@ -84,7 +84,8 @@ type Model struct {
 	Revision string `json:"revision,omitempty"`
 	SHA256   string `json:"sha256,omitempty"`
 	DLP      string `json:"dlp,omitempty"` // dlpRef name
-	// AccessToken: only agents' DLP sidecars, or holders of the token, can call it.
+	// AccessToken: only agents' DLP sidecars, or holders of a token, can call
+	// it (agentsOnly, or accessTokenSecretRef).
 	AccessToken bool `json:"accessToken"`
 }
 
@@ -100,7 +101,7 @@ type Skill struct {
 	URL         string `json:"url,omitempty"`
 	DLP         string `json:"dlp,omitempty"`
 	PinnedTools int    `json:"pinnedTools"` // tools approved with `bairav skill approve`
-	AccessToken bool   `json:"accessToken"` // only agents' tool guards can call it
+	AccessToken bool   `json:"accessToken"` // only agents' tool guards can call it (agentsOnly, or accessTokenSecretRef)
 	// The agent's rules for single tools of this Skill (spec.tools).
 	AllowTools   []string `json:"allowTools,omitempty"`
 	ApproveTools []string `json:"approveTools,omitempty"`
@@ -117,6 +118,7 @@ type Policy struct {
 	DefaultAction string   `json:"defaultAction,omitempty"`
 	Direction     string   `json:"direction,omitempty"`
 	Attachments   string   `json:"attachments,omitempty"`
+	Instructions  string   `json:"instructions,omitempty"`
 }
 
 // Status of one check.
@@ -338,7 +340,7 @@ func Build(in Input, now time.Time) Report {
 			}
 			if len(open) > 0 {
 				add("model-access", Warn, "the agent can call "+strings.Join(open, ", ")+" directly and skip its budget",
-					"bairav model deploy ... --access-secret NAME:KEY", "ASI08")
+					"bairav model deploy ... --agents-only", "ASI08")
 			} else if len(in.Models) > 0 {
 				add("model-access", OK, "its models only answer DLP sidecars, so the budget can't be skipped", "", "ASI08")
 			}
@@ -428,10 +430,10 @@ func Build(in Input, now time.Time) Report {
 		switch {
 		case len(open) > 0 && (rank == 1 || asks || in.RiskTier != "low"):
 			add("skill-access", Gap, "the agent can call "+strings.Join(open, ", ")+" directly and skip its autonomy level and tool rules",
-				"bairav skill deploy ... --access-secret NAME:KEY", "ASI02", "ASI03")
+				"bairav skill deploy ... --agents-only", "ASI02", "ASI03")
 		case len(open) > 0:
 			add("skill-access", Warn, "the agent can call "+strings.Join(open, ", ")+" directly and skip its autonomy level and tool rules",
-				"bairav skill deploy ... --access-secret NAME:KEY", "ASI02", "ASI03")
+				"bairav skill deploy ... --agents-only", "ASI02", "ASI03")
 		case len(in.Skills) > len(missing):
 			add("skill-access", OK, "guarded Skills only take calls through the agent's tool guard, and log which agent called", "", "ASI02", "ASI03")
 		}
@@ -459,6 +461,13 @@ func Build(in Input, now time.Time) Report {
 		add("attachments", OK, "images and PDFs are read (or blocked) before a model sees them", "", "ASI06")
 	case len(in.Policies) > 0:
 		add("attachments", Warn, "images and PDFs pass unread (recorded as uninspected)", "attachments: redact on the DLPPolicy", "ASI06")
+	}
+
+	for _, p := range in.Policies {
+		if p.Instructions == "redact" {
+			add("instructions", OK, "a reply that repeats the system prompt is blacked out", "", "ASI01")
+			break
+		}
 	}
 
 	// Network.

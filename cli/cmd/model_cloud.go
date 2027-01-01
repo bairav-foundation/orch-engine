@@ -242,6 +242,8 @@ type modelRef struct {
 	// written by v0.2.0 don't have them: that means "main", unpinned.
 	Revision string `json:"revision,omitempty"`
 	SHA256   string `json:"sha256,omitempty"`
+
+	size int64 // of the pinned file, in bytes; 0 = unknown
 }
 
 func refOf(s orchv1alpha1.ModelSpec) modelRef {

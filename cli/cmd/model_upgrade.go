@@ -259,6 +259,15 @@ func upgradeK8s(ctx context.Context, cmd *cobra.Command, o upgradeOpts) error {
 	}
 	fmt.Fprintln(out)
 
+	if m.Spec.AgentsOnly && m.Spec.AccessTokenSecretRef == nil {
+		if o.evalSuite != nil {
+			return fmt.Errorf("--eval: %s only answers its agents (agentsOnly), so the suite can't reach it; give it an access token too (bairav model deploy ... --access-secret NAME:KEY)", o.name)
+		}
+		if o.smoke {
+			fmt.Fprintln(out, "It only answers its agents (agentsOnly): no smoke prompt, waiting for Ready is the check.")
+			o.smoke = false
+		}
+	}
 	token, err := modelToken(ctx, c, key) // before anything changes: the smoke test needs it
 	if err != nil {
 		return err

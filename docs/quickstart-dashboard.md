@@ -4,7 +4,7 @@ A local, read-only web console for everything Orch Engine runs: Models, Skills, 
 
 ```bash
 bairav dashboard
-# bairav dashboard v0.2.0 (live, read-only)
+# bairav dashboard v0.4.0 (live, read-only)
 #   open: http://127.0.0.1:7777
 ```
 
@@ -18,11 +18,28 @@ bairav dashboard
 
 The page refreshes every 3 seconds. A missing cluster or docker daemon shows up as a warning on the page, not an error.
 
+## Approve waiting calls
+
+```bash
+bairav dashboard --approve
+# bairav dashboard v0.4.0 (live, approving as asha)
+#   open: http://127.0.0.1:7777/#key=5f0c…
+#   Anyone with this link on this machine can approve; don't share it.
+```
+
+Open the link from the terminal. Tool calls that wait for a person show up at the top: which agent, which tool, all of the arguments (card numbers, IDs and keys masked), why it's waiting, and how long until it's refused. **Approve…** takes a second click that names the tool; **Deny** takes one, and the agent sees your reason. Calls an L2 agent already made are there to review, and an alert can be cleared. The number of waiting calls is in the tab's title.
+
+It's the same as [`bairav agent approvals`](agent-autonomy.md#l1-a-person-approves-each-action), so it needs the same: Kubernetes access to `pods/proxy` in the agent's namespace, and the approver token (from the Secret in `spec.approvals`, or `BAIRAV_APPROVER_TOKEN`). Neither reaches the browser. What protects the page itself:
+
+- It's off unless you ask, and refuses to start on anything but loopback. To use it from another machine, use an SSH tunnel.
+- The link has a key that is new on every start. Without it, the page shows no calls and can decide nothing, so another user of the machine or another website open in your browser can't approve. The page removes the key from the address bar.
+- Your name comes from the terminal (`--by`, or your OS user), not from the browser. Each decision is also printed in the terminal.
+
 ## How it works (and why it's safe)
 
 - The CLI binary serves one embedded HTML file and one JSON endpoint (`GET /api/snapshot`). There's nothing to install and no server to deploy.
 - It reads with **your** kubeconfig and the local docker daemon, so it can see exactly what you can see and nothing more. There's no login because there's nothing new to log in to.
-- It's **read-only**: GET only, with POST etc. rejected. To change anything, use the CLI.
+- It's **read-only** unless you start it with `--approve`: GET only, with POST etc. rejected. To change anything else, use the CLI.
 - It binds to `127.0.0.1` by default. `--listen 0.0.0.0:7777` works but prints a warning: anyone who can reach that port sees what your kubeconfig sees.
 - The page loads nothing from the internet (no CDN fonts or scripts), so it works offline and air-gapped. It's protected by a strict Content-Security-Policy.
 
@@ -44,10 +61,12 @@ To change the story, edit `scripts/gen-dashboard-demo.py` and run it. It rewrite
 | `--listen` | `127.0.0.1:7777` | address to serve on |
 | `--demo` | off | scripted demo instead of live data |
 | `--export-demo DIR` | | write the demo as `DIR/index.html` and exit |
+| `--approve` | off | decide waiting tool calls in the browser |
+| `--by NAME` | your OS user | with `--approve`, the name in the record |
 | `--no-k8s` / `--no-docker` | off | skip a target |
 
 ## Not yet
 
-- Actions (deploy, grant, approve, suspend buttons). The dashboard is read-only on purpose until the read view has been used in anger.
+- Other actions (deploy, grant, suspend buttons).
 - DLP activity for docker-target Agents. Use `docker logs -f bairav-agent-<name>-dlp-<model>`.
 - An in-cluster, shareable dashboard (that needs auth and RBAC); it's planned.

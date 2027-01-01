@@ -23,9 +23,15 @@ Orch Engine treats a model, the MCP tools it can call (skills), and the agents t
 
 ```bash
 bairav model deploy Qwen/Qwen2.5-0.5B-Instruct-GGUF --name qwen      # an open-weight model, served locally
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --name echo   # an MCP server
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --name echo   # an MCP server
 bairav agent deploy ghcr.io/you/support-agent:v1 --model qwen --skill echo --dlp
 bairav ps                                                             # the graph, live
+```
+
+See what the guard does before you deploy anything. No Docker, no model, 30 seconds:
+
+```bash
+bairav demo    # a mail talks an agent into sending 900 EUR: without the guard, and with it
 ```
 
 Same commands with `--target k8s`, where each one becomes a Kubernetes custom resource (`Model`, `Skill`, `Agent`, `DLPPolicy`, `AccessGrant`) reconciled by the operator.
@@ -70,7 +76,8 @@ flowchart LR
 
     It fails closed on anything it can't parse.
 - **Autonomy is earned, not configured.** Agents start at L0: they see and call only tools their MCP server marks read-only. A higher level only takes effect after `bairav agent promote` records a clean pass^k on the security suite (prompt injection, leaks, exfiltration, tool poisoning), mapped to the [OWASP Top 10 for Agentic Applications](docs/owasp-agentic.md).
-- **A person stays in charge.** At L1 every tool call that isn't read-only waits for someone to approve it (`bairav agent approvals`); at L2 it runs and is listed for review. Rules per tool hold at every level (`--tool-approve "crm:refund_order(amount > 50)"`, `--tool-deny "crm:delete_*"`), and budgets cap requests and tokens. [Our own small model](docs/injection-model.md), 256 KB inside the binary, looks for orders hidden in mails and web pages. When it finds some, the agent's next actions need a person. `bairav agent activity` shows what it did, and `bairav agent suspend` stops it within seconds.
+- **A person stays in charge.** At L1 every tool call that isn't read-only waits for someone to approve it (`bairav agent approvals`, or in the browser with `bairav dashboard --approve`); at L2 it runs and is listed for review. Rules per tool hold at every level (`--tool-approve "crm:refund_order(amount > 50)"`, `--tool-deny "crm:delete_*"`) and can add up (`"crm:refund_order(sum amount > 500/day)"`), and budgets cap requests and tokens. [Our own small model](docs/injection-model.md), 256 KB inside the binary, looks for orders hidden in mails and web pages. When it finds some, the agent's next actions need a person. `bairav agent activity` shows what it did, and `bairav agent suspend` stops it within seconds.
+- **Every agent has an identity of its own.** With `--agents-only`, a Skill or model only answers the agents that use it, each with a token the cluster signs for that one Skill and replaces every hour. The guard holds it, so the agent can't go around its guard, and there's no shared secret ([how](docs/agent-autonomy.md#close-the-way-around-the-guard)).
 - **A whole agent setup from one file.** `bairav blueprint deploy support-desk --set image=...` creates the model, tools, DLP policy, network limits and eval gate together, after checking them against secure-by-default rules ([blueprints](docs/blueprints.md)).
 - **Self-hosted, Apache-2.0.** Nothing leaves your machine or cluster unless you point a model at a provider.
 
@@ -110,7 +117,8 @@ Build from source instead (Go 1.22+): `make rebuild-all`, then use `bin/bairav`.
 | Cross-namespace access (AccessGrant) | [docs/quickstart-cross-namespace.md](docs/quickstart-cross-namespace.md) |
 | The dashboard | [docs/quickstart-dashboard.md](docs/quickstart-dashboard.md) |
 | Kubernetes setup | [docs/quickstart-k8s.md](docs/quickstart-k8s.md) |
-| Running in production: checklist, HA, earned autonomy, egress, tool pinning, support | [docs/production.md](docs/production.md) |
+| Control what an agent may do: autonomy levels, approvals, tool rules, budgets, stopping it | [docs/agent-autonomy.md](docs/agent-autonomy.md) |
+| Running in production: checklist, HA, egress, tool pinning, support | [docs/production.md](docs/production.md) |
 | Prompt injection: the built-in model, with its numbers | [docs/injection-model.md](docs/injection-model.md) |
 | OWASP agentic risks: what's covered, how to test it | [docs/owasp-agentic.md](docs/owasp-agentic.md) |
 | Verify signatures, SBOMs and provenance | [docs/verify-release.md](docs/verify-release.md) |

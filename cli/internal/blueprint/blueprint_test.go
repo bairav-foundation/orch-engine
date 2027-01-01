@@ -297,6 +297,41 @@ func TestToolRules(t *testing.T) {
 	}
 }
 
+// agentsOnly does what the access tokens do, with no Secret to create.
+func TestAgentsOnly(t *testing.T) {
+	bp := render(t, "support-desk", map[string]string{"image": "x"})
+	bp.Spec.Skills[0].AccessTokenSecret, bp.Spec.Skills[0].AgentsOnly = "", true
+	bp.Spec.Models[0].AgentsOnly = true
+	bp.Spec.Agent.Budget = &Budget{RequestsPerMinute: 30}
+	for _, f := range Lint(bp) {
+		if strings.Contains(f.Field, "accessTokenSecret") || strings.Contains(f.Field, "agentsOnly") {
+			t.Errorf("unexpected: %+v", f)
+		}
+	}
+	if s := bp.TokenSecrets(); len(s) != 0 {
+		t.Errorf("no Secret needed, got %v", s)
+	}
+	on := 0
+	for _, o := range Manifests(bp, "x") {
+		if spec, ok := o["spec"].(map[string]interface{}); ok && spec["agentsOnly"] == true {
+			on++
+		}
+	}
+	if on != 2 {
+		t.Errorf("agentsOnly on %d objects, want the Model and the Skill", on)
+	}
+	bp.Spec.DLP = nil
+	bad := 0
+	for _, f := range Lint(bp) {
+		if strings.Contains(f.Field, "agentsOnly") && f.Error {
+			bad++
+		}
+	}
+	if bad != 2 {
+		t.Errorf("without a DLP policy nothing checks the callers: %d errors, want 2", bad)
+	}
+}
+
 func TestModelAccessToken(t *testing.T) {
 	bp := render(t, "support-desk", map[string]string{"image": "x"})
 	bp.Spec.Agent.Budget = &Budget{TokensPerDay: 1000}

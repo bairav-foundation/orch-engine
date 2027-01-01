@@ -57,6 +57,8 @@ spec:
               x-kubernetes-validations:
                 - rule: "!has(self.accessTokenSecretRef) || has(self.dlpRef) || (has(self.provider) && self.provider != 'local')"
                   message: accessTokenSecretRef is checked by the DLP proxy, so a local model needs dlpRef too
+                - rule: "!has(self.agentsOnly) || !self.agentsOnly || has(self.dlpRef) || (has(self.provider) && self.provider != 'local')"
+                  message: agentsOnly is checked by the DLP proxy, so a local model needs dlpRef too
               properties:
                 repo:
                   type: string
@@ -161,6 +163,30 @@ spec:
                   enum: [Surge, Recreate]
                   default: Surge
                   description: How spec changes roll out. Surge = new pod Ready before old goes (zero downtime, 2x memory). Recreate = old pod stops first (brief downtime).
+                cache:
+                  type: object
+                  description: Keep the downloaded weights on a PersistentVolumeClaim, so a restarted Pod doesn't download them again. The claim is created with the Model and deleted with it. A cloud model ignores it.
+                  required: [size]
+                  properties:
+                    size:
+                      type: string
+                      pattern: '^[1-9][0-9]*(\.[0-9]+)?(Mi|Gi|Ti|M|G|T)$'
+                      description: More than twice the model file, since an upgrade has the old and the new model on it. Can grow if the StorageClass allows it; can't shrink.
+                    storageClassName:
+                      type: string
+                      description: Empty means the cluster's default StorageClass.
+                    accessMode:
+                      type: string
+                      enum: [ReadWriteOnce, ReadWriteMany]
+                      default: ReadWriteOnce
+                      description: With ReadWriteOnce and upgradeStrategy Surge, the new Pod starts on the old one's node.
+                agentsOnly:
+                  type: boolean
+                  description: |
+                    Only agents that reference this Model may call it, each with a token of its
+                    own: signed by the cluster, good for this Model only, replaced every hour,
+                    and held by the agent's DLP sidecar. No secret to create. Needs dlpRef or a
+                    cloud provider. Agents in another namespace need an AccessGrant.
                 accessTokenSecretRef:
                   type: object
                   description: |

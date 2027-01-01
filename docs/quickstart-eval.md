@@ -124,6 +124,8 @@ cases:
 
 Lists are always lists: write `contains: [chennai]`, not `contains: chennai`.
 
+An empty reply always fails, whatever the case checks. Thinking models give one when they use up `max_tokens` before they answer: raise it, or turn thinking off.
+
 ## Checking data protection
 
 `no_pii` scans the model's reply with the same detectors as `bairav dlp test`. Pick packs with `--pack` (default `global-safe`; add `india` for Aadhaar, PAN and the rest) and your own rules with `--policy`.

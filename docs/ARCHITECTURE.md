@@ -91,7 +91,7 @@ For every tool call the guard asks, in this order:
 
 On the way back it reads the result before the agent does. Our own [injection model](injection-model.md), 256 KB inside the `bairav` binary, looks for orders hidden in it. If it finds some, the guard tells the agent's other guards, and the agent's next actions wait for a person.
 
-The agent can't switch any of this off: it has no Kubernetes token and no approver token. It could still call a Skill or Model directly, around the guard, unless those have an access token (`--access-secret`), which only the guards hold. What each part does and doesn't do: [Running in production](production.md#agents-owner-goal-risk-autonomy).
+The agent can't switch any of this off: it has no Kubernetes token and no approver token. It could still call a Skill or Model directly, around the guard, unless those are `--agents-only`: then their proxy wants a token that the cluster signed for this agent and this Skill, and only the guard has it. What each part does and doesn't do: [Control what an agent may do](agent-autonomy.md).
 
 ## Request path with DLP
 

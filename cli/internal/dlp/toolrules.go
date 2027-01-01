@@ -25,6 +25,11 @@ package dlp
 // Such a rule applies when the condition holds, and also when it can't be
 // told: the argument is missing, or isn't something the condition can read.
 // An agent must not get past a limit by leaving out the amount.
+//
+// And they can look at what the agent did before (limits.go):
+//
+//	send_email(count > 100/hour)         how often
+//	refund_order(sum amount > 500/day)   how much, added up
 
 import (
 	"encoding/json"
@@ -34,6 +39,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -51,13 +57,15 @@ type ToolRules struct {
 	Outside []string `json:"outside,omitempty"`
 
 	allow, approve, deny, outsideRules []toolRule // set by compile
+	spent                              *ledger    // for rules that look back
 }
 
 // toolRule is one parsed rule.
 type toolRule struct {
 	text string // as written
 	tool string
-	cond *argCond // nil = every call
+	cond *argCond  // nil = every call
+	over *overTime // instead of cond: what the agent did in a while
 }
 
 // argCond is a condition on one argument.
@@ -69,7 +77,7 @@ type argCond struct {
 }
 
 var (
-	ruleRe = regexp.MustCompile(`^([^()]+?)\s*(?:\(\s*([A-Za-z0-9_.-]+)\s*(>=|<=|!=|>|<|=)\s*([^()]+?)\s*\))?$`)
+	ruleRe = regexp.MustCompile(`^([^()]+?)\s*(?:\(\s*((?:sum\s+)?[A-Za-z0-9_.-]+)\s*(>=|<=|!=|>|<|=)\s*([^()]+?)\s*\))?$`)
 	numRe  = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 )
 
@@ -104,6 +112,7 @@ func (r *ToolRules) compile() error {
 		return nil
 	}
 	r.allow, r.approve, r.deny, r.outsideRules = nil, nil, nil, nil
+	r.spent = &ledger{now: time.Now}
 	for _, l := range []struct {
 		from []string
 		to   *[]toolRule
@@ -113,7 +122,7 @@ func (r *ToolRules) compile() error {
 			if err != nil {
 				return err
 			}
-			if (l.to == &r.allow || l.to == &r.outsideRules) && one.cond != nil {
+			if (l.to == &r.allow || l.to == &r.outsideRules) && (one.cond != nil || one.over != nil) {
 				return fmt.Errorf("tool rule %q: allow and outside take tool names only; put the condition in deny or approve", s)
 			}
 			*l.to = append(*l.to, one)
@@ -129,6 +138,14 @@ func parseToolRule(s string) (toolRule, error) {
 	}
 	out := toolRule{text: strings.TrimSpace(s), tool: m[1]}
 	if m[2] == "" {
+		return out, nil
+	}
+	over, err := parseOverTime(s, m[2], m[3], m[4])
+	if err != nil {
+		return toolRule{}, err
+	}
+	if over != nil {
+		out.over = over
 		return out, nil
 	}
 	c := &argCond{path: strings.Split(m[2], "."), op: m[3], text: m[4]}
@@ -164,11 +181,17 @@ func (c *argCond) applies(args interface{}) bool {
 	if c == nil {
 		return true
 	}
-	v := args
-	for _, p := range c.path {
+	v, ok := argAt(args, c.path)
+	return !ok || c.holds(v)
+}
+
+// argAt finds an argument; ok is false when there's no telling what it is.
+func argAt(args interface{}, path []string) (v interface{}, ok bool) {
+	v = args
+	for _, p := range path {
 		o, ok := v.(map[string]interface{})
 		if !ok {
-			return true
+			return nil, false
 		}
 		// Some servers read "Amount" as amount. With both present there's
 		// no telling which one counts.
@@ -179,10 +202,10 @@ func (c *argCond) applies(args interface{}) bool {
 			}
 		}
 		if found != 1 {
-			return true
+			return nil, false
 		}
 	}
-	return c.holds(v)
+	return v, true
 }
 
 func (c *argCond) holds(v interface{}) bool {
@@ -288,7 +311,7 @@ func (r *ToolRules) hides(name string) bool {
 		return true
 	}
 	for i := range r.deny {
-		if r.deny[i].cond == nil && matchStar(foldText(r.deny[i].tool), foldText(name), false) {
+		if r.deny[i].cond == nil && r.deny[i].over == nil && matchStar(foldText(r.deny[i].tool), foldText(name), false) {
 			return true
 		}
 	}
@@ -316,7 +339,7 @@ func (r *ToolRules) outside(msg interface{}) string {
 
 func match(rules []toolRule, c calledTool) *toolRule {
 	for i := range rules {
-		if matchStar(foldText(rules[i].tool), foldText(c.name), false) && rules[i].cond.applies(c.args) {
+		if rules[i].over == nil && matchStar(foldText(rules[i].tool), foldText(c.name), false) && rules[i].cond.applies(c.args) {
 			return &rules[i]
 		}
 	}

@@ -65,6 +65,7 @@ func snapshotDLPPolicy(p *orchv1alpha1.DLPPolicy) *resolvedDLPPolicy {
 		direction:        dir,
 		auditPath:        audit,
 		attachments:      p.Spec.Attachments,
+		instructions:     p.Spec.Instructions,
 		customRulesCount: len(p.Spec.CustomRules),
 		hash:             DLPPolicyHash(p.Spec),
 	}
@@ -106,7 +107,7 @@ func withModelDLP(d *appsv1.Deployment, dlp *resolvedDLPPolicy, port int32) {
 	}
 
 	upstream := fmt.Sprintf("http://127.0.0.1:%d", servingLoopbackPort)
-	proxy := dlpProxyContainer("dlp", dlp, upstream, port)
+	proxy := withInstructions(dlpProxyContainer("dlp", dlp, upstream, port), dlp)
 	proxy.ReadinessProbe = &corev1.Probe{
 		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstr.FromInt32(port)}},
 		PeriodSeconds: 5,

@@ -105,6 +105,14 @@ spec:
                     uninspected. block: refuse with HTTP 403. scan: read
                     images with OCR, block on a hit or anything unreadable
                     (experimental).
+                instructions:
+                  type: string
+                  enum: ["off", audit, redact]
+                  description: |
+                    A model's reply that repeats its system prompt. off
+                    (the default when unset). audit: record it. redact:
+                    black it out. Text in <public>...</public> or quotes
+                    may be repeated.
             status:
               type: object
               properties:

@@ -9,17 +9,21 @@
 //   - A Detector is a named function that finds spans of PII/secrets in
 //     plain text. Built-ins cover email, US SSN, credit card with Luhn,
 //     US phone, and AWS access keys.
+//
 //   - Scan runs every detector and returns deduplicated, non-overlapping
 //     Hits sorted left-to-right.
+//
 //   - Redact rewrites text by replacing each Hit's span with
 //     [REDACTED:LABEL]. Operates back-to-front so byte offsets stay valid.
+//
 //   - The proxy package (proxy.go) wires the detectors into an HTTP
 //     reverse-proxy that intercepts chat/completion requests, rewrites
 //     or blocks per policy, and writes one JSONL audit record per call.
 //
-// Out of scope for v1: response-side redaction (model regurgitating PII
-// it saw in training), cross-message correlation, encrypted-payload
-// inspection, OCR on image inputs. These belong in v1.1+.
+//   - With direction response or both, the model's reply gets the same
+//     treatment, streamed (stream.go) or not.
+//
+// Out of scope: correlating values across messages, encrypted payloads.
 //
 // Why not a third-party library: we want zero external runtime deps and
 // a vendored detector set we can tune for our customers. Most off-the-

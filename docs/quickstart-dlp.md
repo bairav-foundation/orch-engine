@@ -121,6 +121,9 @@ bairav dlp serve --upstream … --action block
 # Log every hit, forward the prompt unchanged. Use this in shadow mode
 # before turning enforcement on — measure exposure first.
 bairav dlp serve --upstream … --action audit_only
+
+# Also stop the model from reading out its system prompt.
+bairav dlp serve --upstream … --instructions redact
 ```
 
 ---
@@ -147,7 +150,7 @@ Hits are mapped back to the original text, which is what gets redacted.
 
 **Fail closed.** The proxy refuses three kinds of requests:
 - a request body that isn't a JSON object on an inference route (400)
-- any non-GET request to a route it doesn't inspect (404). That includes llama-server's native `/completion`, `/infill` and `/tokenize`, which would otherwise be an uninspected side door.
+- any request to a route it doesn't inspect (404). That includes llama-server's native `/completion`, `/infill` and `/tokenize`, which would otherwise be an uninspected side door, and every GET except health, version and the model list.
 - path spelling variants (`/v1/Chat/Completions/`, `//`) are canonicalised before matching, and upstream redirects are returned to the caller, never followed with the body.
 
 Not detected yet:

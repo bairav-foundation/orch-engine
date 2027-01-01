@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 type SkillReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	Keys   *ClusterKeys // for spec.agentsOnly
 }
 
 // +kubebuilder:rbac:groups=orch.bairavs.com,resources=skills,verbs=get;list;watch;create;update;patch;delete
@@ -80,6 +82,17 @@ func (r *SkillReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		desiredDeploy = buildRemoteSkillDeployment(&s, desiredDeploy.Labels, dlp)
 	case dlp != nil:
 		withSkillDLP(desiredDeploy, dlp, &s)
+	}
+	if s.Spec.AgentsOnly {
+		if err := applyCallers(ctx, r.Client, r.Scheme, r.Keys, &s, orchv1alpha1.AccessGrantKindSkill); err != nil {
+			// Fail closed: not deployed without it.
+			return ctrl.Result{}, errors.Join(err, r.patchSkillWaiting(ctx, &s, orchv1alpha1.SkillPhasePending, "CallersNotReady", agentsOnlyCondition, err.Error()))
+		}
+		proxy := "dlp"
+		if isRemoteSkill(&s) {
+			proxy = "gateway"
+		}
+		withCallers(&desiredDeploy.Spec.Template.Spec, proxy, orchv1alpha1.AccessGrantKindSkill, s.Name)
 	}
 	if err := ctrl.SetControllerReference(&s, desiredDeploy, r.Scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("set deploy owner: %w", err)
@@ -145,6 +158,7 @@ func (r *SkillReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		default:
 			meta.RemoveStatusCondition(&newStatus.Conditions, "DLPEnforced")
 		}
+		setAgentsOnly(&newStatus.Conditions, s.Spec.AgentsOnly)
 		if skillStatusChanged(s.Status, newStatus) {
 			// Patch not Update: same reason as Model — the Owns
 			// relationship fires cascading reconciles on Deployment
@@ -161,6 +175,9 @@ func (r *SkillReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	logger.V(1).Info("reconciled", "phase", s.Status.Phase)
+	if s.Spec.AgentsOnly {
+		return ctrl.Result{RequeueAfter: keysEvery}, nil // the cluster's keys rotate
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -434,5 +451,9 @@ func (r *SkillReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.NetworkPolicy{}).
 		// spec.dlpRef: a policy becoming Ready (or changing) rolls the Skills using it.
 		Watches(&orchv1alpha1.DLPPolicy{}, handler.EnqueueRequestsFromMapFunc(r.skillsForDLPPolicy)).
+		// spec.agentsOnly: a grant, or an agent being suspended, changes who may call.
+		Owns(&corev1.ConfigMap{}).
+		Watches(&orchv1alpha1.Agent{}, handler.EnqueueRequestsFromMapFunc(r.skillsForCallers)).
+		Watches(&orchv1alpha1.AccessGrant{}, handler.EnqueueRequestsFromMapFunc(r.skillsForCallers)).
 		Complete(r)
 }

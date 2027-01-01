@@ -177,15 +177,15 @@ func loadBlueprint(cmd *cobra.Command, ref string) (*blueprint.Blueprint, string
 	return bp, source, err
 }
 
-// balancedGGUF picks the Q4_K_M file when the repo has one: a blueprint's
-// agent is judged by its evals, and 2- and 3-bit quants lose noticeably.
-// Otherwise the smallest GGUF, as `model deploy` does. Set `file:` in the
-// blueprint to choose yourself.
+// balancedGGUF picks the Q4_K_M file when the repo has one: 2- and 3-bit
+// quants, the smallest files in most repos, lose noticeably. Otherwise the
+// smallest GGUF. `model deploy --file` and `file:` in a blueprint choose
+// another one.
 func balancedGGUF(files []hf.RepoFile) *hf.RepoFile {
 	var best *hf.RepoFile
 	for i := range files {
 		p := strings.ToLower(files[i].Path)
-		if strings.HasSuffix(p, ".gguf") && strings.Contains(p, "q4_k_m") && !strings.Contains(p, "-of-") {
+		if hf.IsModelFile(p) && strings.Contains(p, "q4_k_m") {
 			if best == nil || files[i].Size < best.Size {
 				best = &files[i]
 			}

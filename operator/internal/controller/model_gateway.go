@@ -40,9 +40,15 @@ func validateModel(m *orchv1alpha1.Model) string {
 	if p := validateVLLM(m); p != "" {
 		return p
 	}
+	if p := validateCache(m); p != "" {
+		return p
+	}
 	if !m.Spec.IsCloud() {
 		if m.Spec.AccessTokenSecretRef != nil && m.Spec.DLPRef == nil {
 			return "spec.accessTokenSecretRef is checked by the DLP proxy: set spec.dlpRef too"
+		}
+		if m.Spec.AgentsOnly && m.Spec.DLPRef == nil {
+			return "spec.agentsOnly is checked by the DLP proxy: set spec.dlpRef too"
 		}
 		return ""
 	}

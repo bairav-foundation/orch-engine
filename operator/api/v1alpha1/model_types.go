@@ -118,6 +118,12 @@ type ModelSpec struct {
 	// +kubebuilder:validation:Enum=Surge;Recreate
 	UpgradeStrategy string `json:"upgradeStrategy,omitempty"`
 
+	// Cache keeps the downloaded weights on a PersistentVolumeClaim, so a
+	// restarted Pod doesn't download them again. Empty: they live in the
+	// Pod and go with it. A cloud model ignores it.
+	// +optional
+	Cache *ModelCacheSpec `json:"cache,omitempty"`
+
 	// DLPRef enforces a DLPPolicy (same namespace) at the model itself.
 	// The operator runs the DLP proxy inside this Model's Pod on the
 	// Service port and binds the serving container to 127.0.0.1, so every
@@ -136,6 +142,15 @@ type ModelSpec struct {
 	// namespace, a Secret with the same name, key and value there.
 	// +optional
 	AccessTokenSecretRef *corev1.SecretKeySelector `json:"accessTokenSecretRef,omitempty"`
+
+	// AgentsOnly does the same without a shared secret. Each agent that
+	// references the Model proves who it is with a token of its own: signed
+	// by the cluster, good for this Model only, replaced every hour, and held
+	// by its DLP sidecar. Needs the proxy, like AccessTokenSecretRef; with
+	// both set, either gets a caller in. An agent in another namespace needs
+	// an AccessGrant and nothing else.
+	// +optional
+	AgentsOnly bool `json:"agentsOnly,omitempty"`
 }
 
 // Model backends. See ModelSpec.Backend.
@@ -191,6 +206,28 @@ type ModelCloudSpec struct {
 	// Image overrides the gateway image (default bairav/dlp:laptop).
 	// +optional
 	Image string `json:"image,omitempty"`
+}
+
+// ModelCacheSpec is the volume for a Model's weights. The operator creates
+// it with the Model and owns it, so it's deleted with the Model.
+type ModelCacheSpec struct {
+	// Size of the volume, e.g. "20Gi". Make it more than twice the model
+	// file: during an upgrade the old and the new model are both on it. It
+	// can grow later if the StorageClass allows that; it can't shrink.
+	// +kubebuilder:validation:Required
+	Size string `json:"size"`
+
+	// StorageClassName; empty means the cluster's default.
+	// +optional
+	StorageClassName string `json:"storageClassName,omitempty"`
+
+	// AccessMode. ReadWriteOnce (default) works with any StorageClass; with
+	// upgradeStrategy Surge the new Pod then starts on the old one's node.
+	// ReadWriteMany (NFS, EFS, ...) lets it start on any node.
+	// +optional
+	// +kubebuilder:default=ReadWriteOnce
+	// +kubebuilder:validation:Enum=ReadWriteOnce;ReadWriteMany
+	AccessMode string `json:"accessMode,omitempty"`
 }
 
 // Model upgrade strategies. See ModelSpec.UpgradeStrategy.
@@ -256,6 +293,7 @@ type ModelStatus struct {
 	//   "Progressing" — reconciler is making progress (pulling, loading)
 	//   "Degraded"    — Pod is crash-looping or repeatedly failing health checks
 	//   "Upgrading"   — a new spec is rolling out; old pod still serving
+	//   "CacheReady"  — spec.cache: the volume for the weights is bound
 	// +optional
 	// +listType=map
 	// +listMapKey=type

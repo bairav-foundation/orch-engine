@@ -109,7 +109,6 @@ kubectl delete -f https://github.com/bairav-foundation/orch-engine/releases/late
 
 ## Not in this release yet
 
-- **PVC-backed cache** — pods re-download the GGUF on restart (emptyDir). Planned.
 - **Multi-replica serving** — one replica per Model. Autoscaling is planned.
 - **Helm chart.** For now `install.yaml` is plain manifests for `kubectl apply`.
 

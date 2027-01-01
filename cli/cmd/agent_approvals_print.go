@@ -87,14 +87,28 @@ func writeCall(out io.Writer, a dlp.Approval, when string) {
 	if a.Warning != "" {
 		fmt.Fprintf(out, "    ! careful: %s\n", printable(a.Warning))
 	}
+	for _, l := range argLines(a.Arguments) {
+		fmt.Fprintf(out, "    %s\n", l)
+	}
+}
+
+// plainJSON undoes the escapes Go puts in JSON for the sake of HTML: a
+// person should read "<b>", not "\u003cb\u003e". An escaped backslash goes
+// first, so it's never taken for the start of one.
+var plainJSON = strings.NewReplacer(`\\`, `\\`, `\u003c`, "<", `\u003e`, ">", `\u0026`, "&")
+
+// argLines is a call's arguments as indented JSON, safe to print.
+func argLines(raw json.RawMessage) []string {
 	var b bytes.Buffer
-	if json.Indent(&b, a.Arguments, "    ", "  ") != nil {
+	if json.Indent(&b, raw, "", "  ") != nil {
 		b.Reset()
-		b.WriteString(string(a.Arguments))
+		b.Write(raw)
 	}
-	for _, l := range strings.Split(b.String(), "\n") {
-		fmt.Fprintf(out, "    %s\n", printable(strings.TrimPrefix(l, "    ")))
+	lines := strings.Split(plainJSON.Replace(b.String()), "\n")
+	for i, l := range lines {
+		lines[i] = printable(l)
 	}
+	return lines
 }
 
 // printable shows control and invisible formatting characters as escapes.

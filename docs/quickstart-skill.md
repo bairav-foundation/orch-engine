@@ -16,7 +16,7 @@ Same operator pattern as Models. Same CLI shape. Different content.
 ## Deploy
 
 ```bash
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --name echo --target k8s
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --name echo --target k8s
 ```
 
 Output:
@@ -25,7 +25,7 @@ Output:
 Context:    k3d-bairavs
 Namespace:  default
 Name:       echo
-Image:      ghcr.io/bairav-foundation/mcp-echo:v0.2.0
+Image:      ghcr.io/bairav-foundation/mcp-echo:v0.4.0
 Transport:  sse
 Port:       3000
 
@@ -114,7 +114,7 @@ spec:
   defaultAction: redact
   direction: both
 EOF
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --name echo --target k8s --dlp-ref tools-guard
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --name echo --target k8s --dlp-ref tools-guard
 ```
 
 What the operator does:
@@ -128,7 +128,7 @@ The proxy speaks both MCP HTTP transports (SSE and streamable HTTP). It scans ev
 On Docker:
 
 ```bash
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --name echo --dlp --dlp-pack global-safe,india
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --name echo --dlp --dlp-pack global-safe,india
 ```
 
 The server then runs on the stack's private network only, with the proxy as the one way in.
@@ -185,7 +185,7 @@ From then on a new or changed tool returns JSON-RPC error `-32002` naming it, `t
 ## Limit outbound traffic
 
 ```bash
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --target k8s --namespace team-a \
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --target k8s --namespace team-a \
   --egress restricted --egress-allow 203.0.113.7/32:443
 ```
 

@@ -67,9 +67,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The cluster's public signing keys, for Models and Skills with agentsOnly.
+	keys, err := controller.NewClusterKeys(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "unable to set up the signing keys")
+		os.Exit(1)
+	}
+
 	if err = (&controller.ModelReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
+		Keys:   keys,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Model")
 		os.Exit(1)
@@ -78,6 +86,7 @@ func main() {
 	if err = (&controller.SkillReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
+		Keys:   keys,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Skill")
 		os.Exit(1)

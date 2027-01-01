@@ -111,6 +111,9 @@ type Model struct {
 	// AccessTokenSecret ("name" or "name/key") makes the model answer only
 	// its agents' DLP sidecars, so an agent can't go around its budget.
 	AccessTokenSecret string `yaml:"accessTokenSecret"`
+	// AgentsOnly does the same with a token per agent that the cluster
+	// signs: no Secret.
+	AgentsOnly bool `yaml:"agentsOnly"`
 }
 
 // Skill is an MCP tool server the agent uses: an image, or a remote URL.
@@ -125,6 +128,9 @@ type Skill struct {
 	// agent can't go around its guard. `blueprint deploy` creates the
 	// Secret with a random token if it doesn't exist.
 	AccessTokenSecret string `yaml:"accessTokenSecret"`
+	// AgentsOnly does the same with a token per agent that the cluster
+	// signs: no Secret.
+	AgentsOnly bool `yaml:"agentsOnly"`
 	// Tools are rules for single tools, on top of the autonomy level.
 	Tools *ToolRules `yaml:"tools"`
 }
@@ -188,6 +194,7 @@ type DLP struct {
 	DefaultAction string   `yaml:"defaultAction"`
 	Direction     string   `yaml:"direction"`
 	Attachments   string   `yaml:"attachments"`
+	Instructions  string   `yaml:"instructions"`
 	CustomRules   []Rule   `yaml:"customRules"`
 }
 

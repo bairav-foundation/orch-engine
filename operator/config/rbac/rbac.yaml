@@ -77,6 +77,19 @@ rules:
   - apiGroups: [""]
     resources: [services]
     verbs: [get, list, watch, create, update, patch, delete]
+  # Volumes for Models with spec.cache. No delete: a claim goes with its
+  # Model, by owner reference, and the operator can't remove anyone's data.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, create, patch]
+  # An account per agent that uses an agentsOnly Model or Skill. It gets no
+  # rights, and the operator can't make tokens for it: the kubelet does.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, list, watch, create, patch]
+  # The cluster's public signing keys, to check those tokens with.
+  - nonResourceURLs: [/openid/v1/jwks, /.well-known/openid-configuration]
+    verbs: [get]
   # NetworkPolicies owned by Skills with a dlpRef: only the DLP port of
   # the Skill Pod is reachable.
   - apiGroups: [networking.k8s.io]

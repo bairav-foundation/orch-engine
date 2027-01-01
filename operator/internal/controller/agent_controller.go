@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -91,6 +92,12 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	// 3. Reconcile Deployment + Service now that deps are ready.
+	if needsIdentity(deps) {
+		if err := r.applyAgentAccount(ctx, &a); err != nil {
+			deps.refProblems = append(deps.refProblems, err.Error())
+			return ctrl.Result{}, errors.Join(err, r.setPhaseWaiting(ctx, &a, deps))
+		}
+	}
 	desiredDeploy := r.buildDeployment(&a, deps)
 	if err := ctrl.SetControllerReference(&a, desiredDeploy, r.Scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("set deploy owner: %w", err)
@@ -178,6 +185,9 @@ type resolvedModel struct {
 	endpoint string
 	// access is the Model's access token, for this agent's DLP sidecar.
 	access *corev1.SecretKeySelector
+	// audience is who the agent's identity token is made out to; empty
+	// unless the Model has agentsOnly.
+	audience string
 }
 
 type resolvedSkill struct {
@@ -187,6 +197,9 @@ type resolvedSkill struct {
 	transport orchv1alpha1.SkillTransport
 	// access is the Skill's access token, for this agent's tool guard.
 	access *corev1.SecretKeySelector
+	// audience is who the agent's identity token is made out to; empty
+	// unless the Skill has agentsOnly.
+	audience string
 }
 
 // refNamespace is the effective namespace of a ref.
@@ -268,6 +281,8 @@ type resolvedDLPPolicy struct {
 	auditPath     string
 	// attachments is empty (the proxy's default, audit) or "block".
 	attachments orchv1alpha1.DLPAttachments
+	// instructions is empty (off), "audit" or "redact". Model traffic only.
+	instructions orchv1alpha1.DLPInstructions
 	// customRulesCount > 0 means the DLPPolicyReconciler has projected
 	// the rules into ConfigMap DLPPolicyConfigMapName(name); the sidecar
 	// mounts it and reads it via BAIRAV_DLP_POLICY.
@@ -354,7 +369,15 @@ func (r *AgentReconciler) resolveDeps(ctx context.Context, a *orchv1alpha1.Agent
 			res.refProblems = append(res.refProblems, fmt.Sprintf("Model %s needs an access token, which only a DLP sidecar may hold: set spec.dlpRef on the Agent (--dlp-policy)", disp))
 			continue
 		}
-		res.models = append(res.models, resolvedModel{name: ref.Name, display: disp, endpoint: m.Status.Endpoint, access: m.Spec.AccessTokenSecretRef})
+		rm := resolvedModel{name: ref.Name, display: disp, endpoint: m.Status.Endpoint, access: m.Spec.AccessTokenSecretRef}
+		if m.Spec.AgentsOnly {
+			if a.Spec.DLPRef == nil {
+				res.refProblems = append(res.refProblems, fmt.Sprintf("Model %s only answers DLP sidecars (agentsOnly): set spec.dlpRef on the Agent (--dlp-policy)", disp))
+				continue
+			}
+			rm.audience = identityAudience(orchv1alpha1.AccessGrantKindModel, ns, ref.Name)
+		}
+		res.models = append(res.models, rm)
 	}
 	for _, ref := range a.Spec.SkillRefs {
 		ns, disp := refNamespace(a, ref), refDisplay(a, ref)
@@ -379,13 +402,17 @@ func (r *AgentReconciler) resolveDeps(ctx context.Context, a *orchv1alpha1.Agent
 			res.pendingSkills = append(res.pendingSkills, disp)
 			continue
 		}
-		res.skills = append(res.skills, resolvedSkill{
+		rs := resolvedSkill{
 			name:      ref.Name,
 			display:   disp,
 			endpoint:  s.Status.Endpoint,
 			transport: s.Spec.Transport,
 			access:    s.Spec.AccessTokenSecretRef,
-		})
+		}
+		if s.Spec.AgentsOnly {
+			rs.audience = identityAudience(orchv1alpha1.AccessGrantKindSkill, ns, ref.Name)
+		}
+		res.skills = append(res.skills, rs)
 	}
 	// dlpRef must stay in the Agent's namespace: the sidecar mounts the
 	// policy's ConfigMap, and Pods can't mount ConfigMaps cross-namespace.
@@ -572,7 +599,7 @@ func (r *AgentReconciler) buildDeployment(a *orchv1alpha1.Agent, deps *resolvedW
 	}
 
 	one := int32(1)
-	return &appsv1.Deployment{
+	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      a.Name,
 			Namespace: a.Namespace,
@@ -591,6 +618,8 @@ func (r *AgentReconciler) buildDeployment(a *orchv1alpha1.Agent, deps *resolvedW
 			},
 		},
 	}
+	addIdentities(&d.Spec.Template.Spec, a, deps)
+	return d
 }
 
 // dlpPolicyVolumeName is the Pod volume carrying the projected customRules.
@@ -665,7 +694,7 @@ func computeModelEndpointsAndSidecars(a *orchv1alpha1.Agent, deps *resolvedWithF
 // routing still uses standard K8s service discovery. Only the Agent's
 // egress hop is intercepted.
 func buildDLPSidecar(a *orchv1alpha1.Agent, dlpCfg *resolvedDLPPolicy, m resolvedModel, port int32) corev1.Container {
-	c := dlpProxyContainer(dlpContainerName(m.name), dlpCfg, m.endpoint, port)
+	c := withInstructions(dlpProxyContainer(dlpContainerName(m.name), dlpCfg, m.endpoint, port), dlpCfg)
 	if m.access != nil {
 		c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_MODEL_SEND_TOKEN",
 			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: requiredKey(m.access)}},
@@ -680,6 +709,16 @@ func buildDLPSidecar(a *orchv1alpha1.Agent, dlpCfg *resolvedDLPPolicy, m resolve
 		if b.TokensPerDay > 0 {
 			c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_DLP_BUDGET_TOKENS_PER_DAY", Value: fmt.Sprint(b.TokensPerDay)})
 		}
+	}
+	return c
+}
+
+// withInstructions turns on the instruction guard in a DLP container in front
+// of a model. Not part of dlpProxyContainer: a Skill's proxy uses the same
+// policy, has no system prompt to compare with, and refuses the setting.
+func withInstructions(c corev1.Container, dlpCfg *resolvedDLPPolicy) corev1.Container {
+	if dlpCfg.instructions != "" {
+		c.Env = append(c.Env, corev1.EnvVar{Name: "BAIRAV_DLP_INSTRUCTIONS", Value: string(dlpCfg.instructions)})
 	}
 	return c
 }

@@ -51,11 +51,11 @@ func pinLocalRef(ctx context.Context, cmd *cobra.Command, ref *modelRef, backend
 		printPin(cmd.OutOrStdout(), ref)
 		return nil
 	}
-	p, err := c.Pin(ctx, ref.Repo, revision, ref.File, smallestGGUF)
+	p, err := c.Pin(ctx, ref.Repo, revision, ref.File, balancedGGUF)
 	if err != nil {
 		return pinErr(err)
 	}
-	ref.File, ref.Revision, ref.SHA256 = p.File, p.Commit, p.SHA256
+	ref.File, ref.Revision, ref.SHA256, ref.size = p.File, p.Commit, p.SHA256, p.Size
 	printPin(cmd.OutOrStdout(), ref)
 	return nil
 }

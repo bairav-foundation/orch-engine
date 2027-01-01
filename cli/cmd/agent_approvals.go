@@ -131,22 +131,30 @@ func runAgentApprovals(cmd *cobra.Command, args []string) error {
 	}
 	by := decider(cmd)
 	reason, _ := cmd.Flags().GetString("reason")
-	body, _ := json.Marshal(map[string]string{"decision": args[1], "by": by, "reason": reason})
-	// The ID lives in one of the agent's guards (one per Skill); try each.
+	if err := tgt.decide(ctx, args[1], args[2], by, reason); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "✓ %s %s (by %s)\n", verb[args[1]], args[2], by)
+	return nil
+}
+
+// decide sends a decision to the guard that holds the call. The ID lives in
+// one of the agent's guards (one per Skill), so it tries each.
+func (t *approvalTarget) decide(ctx context.Context, decision, id, by, reason string) error {
+	body, _ := json.Marshal(map[string]string{"decision": decision, "by": by, "reason": reason})
 	var last string
-	for _, g := range tgt.guards {
-		code, raw, err := tgt.do(ctx, "POST", g, body, "approvals", args[2])
+	for _, g := range t.guards {
+		code, raw, err := t.do(ctx, "POST", g, body, "approvals", id)
 		if err != nil {
 			last = err.Error()
 			continue
 		}
 		if code == 200 {
-			fmt.Fprintf(out, "✓ %s %s (by %s)\n", verb[args[1]], args[2], by)
 			return nil
 		}
 		last = strings.TrimSpace(string(raw))
 	}
-	return fmt.Errorf("couldn't %s %s: %s", args[1], args[2], last)
+	return fmt.Errorf("couldn't %s %s: %s", decision, id, last)
 }
 
 // decider is who decides: --by, or the OS user.
@@ -164,6 +172,14 @@ func decider(cmd *cobra.Command) string {
 func clearAlert(ctx context.Context, cmd *cobra.Command, t *approvalTarget, name string) error {
 	by := decider(cmd)
 	reason, _ := cmd.Flags().GetString("reason")
+	if err := t.clearAlert(ctx, by, reason); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "✓ %s is off alert (by %s)\n", name, by)
+	return nil
+}
+
+func (t *approvalTarget) clearAlert(ctx context.Context, by, reason string) error {
 	body, _ := json.Marshal(map[string]string{"decision": "clear", "by": by, "reason": reason})
 	for _, g := range t.guards {
 		code, raw, err := t.do(ctx, "POST", g, body, "approvals", "alert")
@@ -174,7 +190,6 @@ func clearAlert(ctx context.Context, cmd *cobra.Command, t *approvalTarget, name
 			return fmt.Errorf("the alert is not cleared everywhere: guard %s:%d: %w", g.pod, g.port, err)
 		}
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "✓ %s is off alert (by %s)\n", name, by)
 	return nil
 }
 
@@ -255,11 +270,10 @@ func (t *approvalTarget) do(ctx context.Context, method string, g guardAddr, bod
 	return 0, raw, err
 }
 
-func printApprovals(ctx context.Context, out io.Writer, t *approvalTarget, agent string) error {
-	var pending, recent []dlp.Approval
-	var alert *dlp.Alert
+// list reads every guard. err alone means none answered; partial is the last
+// error when some did.
+func (t *approvalTarget) list(ctx context.Context) (pending, recent []dlp.Approval, alert *dlp.Alert, partial, err error) {
 	reached := 0
-	var last error
 	for _, g := range t.guards {
 		code, raw, err := t.do(ctx, "GET", g, nil, "approvals")
 		if err == nil && code != 200 {
@@ -273,7 +287,7 @@ func printApprovals(ctx context.Context, out io.Writer, t *approvalTarget, agent
 			err = json.Unmarshal(raw, &r)
 		}
 		if err != nil {
-			last = fmt.Errorf("guard %s:%d: %w", g.pod, g.port, err)
+			partial = fmt.Errorf("guard %s:%d: %w", g.pod, g.port, err)
 			continue
 		}
 		reached++
@@ -283,7 +297,15 @@ func printApprovals(ctx context.Context, out io.Writer, t *approvalTarget, agent
 		pending, recent = append(pending, r.Pending...), append(recent, r.Recent...)
 	}
 	if reached == 0 {
-		return last
+		return nil, nil, nil, nil, partial
+	}
+	return pending, recent, alert, partial, nil
+}
+
+func printApprovals(ctx context.Context, out io.Writer, t *approvalTarget, agent string) error {
+	pending, recent, alert, last, err := t.list(ctx)
+	if err != nil {
+		return err
 	}
 	if alert != nil {
 		writeAlert(out, agent, *alert, time.Now())

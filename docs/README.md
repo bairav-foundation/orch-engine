@@ -22,7 +22,8 @@ Commands use `bairav` from the installer (`curl -fsSL https://bairavs.com/instal
 | [`quickstart-eval.md`](quickstart-eval.md) | check a model's answers with a YAML suite, compare two models, gate upgrades |
 | [`quickstart-cross-namespace.md`](quickstart-cross-namespace.md) | sharing models across teams with grants |
 | [`quickstart-dashboard.md`](quickstart-dashboard.md) | the local dashboard |
-| [`production.md`](production.md) | running in production: checklist, HA, earned autonomy, egress, MCP tool pinning, Pod security, support |
+| [`agent-autonomy.md`](agent-autonomy.md) | control what an agent may do: autonomy levels, approvals, rules for single tools, alerts, budgets, stopping an agent, seeing what it did |
+| [`production.md`](production.md) | running in production: checklist, HA, egress, MCP tool pinning, Pod security, support |
 | [`injection-model.md`](injection-model.md) | the small built-in model that finds orders hidden for an agent: how it works, what it catches and misses |
 | [`owasp-agentic.md`](owasp-agentic.md) | the OWASP Top 10 for Agentic Applications, risk by risk: what's covered, how to test it, what isn't |
 | [`verify-release.md`](verify-release.md) | check signatures, checksums, SBOMs and provenance |

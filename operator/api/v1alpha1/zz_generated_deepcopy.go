@@ -92,6 +92,10 @@ func (in *ModelSpec) DeepCopyInto(out *ModelSpec) {
 		ref := *in.DLPRef
 		out.DLPRef = &ref
 	}
+	if in.Cache != nil {
+		cache := *in.Cache
+		out.Cache = &cache
+	}
 }
 
 // DeepCopyInto for ModelCloudSpec.

@@ -4,6 +4,40 @@ What changed in each release, newest first. Full notes, assets and signatures ar
 
 Orch Engine is alpha: the CRDs are `orch.bairavs.com/v1alpha1`, and minor versions can change fields. Breaking changes are listed under **Upgrade**.
 
+## v0.4.0 (2027-01-01)
+
+An identity for every agent, limits that add up, approving in the browser, and security fixes for DLP on responses. **Upgrade if you use DLP with `direction: response` or `both`.**
+
+### Security fixes
+
+- **DLP now scans the whole reply.** Up to v0.3.0, response scanning covered the answer (`content`, `text`) but not the model's reasoning (`reasoning_content`), refusals, tool-call arguments, or anything from the Responses API (`/v1/responses`), streamed or not. A model that repeated a card number in one of those passed it on. Every string of a reply is scanned now, and Anthropic streams include thinking and tool input.
+- **DLP refuses reads it can't inspect.** GET requests used to go to the model server unchecked. Only health, version and the model list pass now; the rest get a 404 and an audit entry (`read_refused`). This matters with vLLM's stored responses and with newer llama.cpp, whose `/slots` and `/v1/stream` show prompts and replies.
+- **The serving image runs llama.cpp b12939** (December 2026) instead of b4421 (January 2025). That brings two years of fixes, several of them for memory bugs that a malicious model file could trigger, and support for current models: Qwen 3 and 3.5, Gemma 3 and 4, Granite 4. The parts of the new server that run tools, start other processes or serve a chat page aren't compiled in, and `/slots` is off.
+
+### New
+
+- **`bairav demo`**: an attack on an agent, without the guard and with it, in your terminal. No Docker, no model, no cluster. `--mail` tries your own attack.
+- **An identity per agent.** `skill deploy --agents-only` and `model deploy --agents-only` (`spec.agentsOnly`): the Skill or model only answers agents that reference it, and each proves who it is with a token the cluster signs. A token is good for one Skill or model, lasts an hour, and is held by the guard, never the agent. No Secret to create or copy between namespaces; revoking a grant or suspending an agent is enforced at the Skill too. [How it works](docs/agent-autonomy.md#close-the-way-around-the-guard). Access tokens keep working.
+- **Limits over time.** `--tool-approve "crm:refund_order(sum amount > 500/day)"`, `--tool-deny "mail:send_email(count > 100/hour)"`: twenty small refunds count as one big one. The approver sees how much there was so far.
+- **Approve in the browser.** `bairav dashboard --approve` lists the calls that wait, for all agents at once. Off by default, loopback only, and only through the link with a one-time key it prints. [How it's protected](docs/quickstart-dashboard.md#approve-waiting-calls).
+- **The system prompt stays in.** `instructions: redact` on a DLPPolicy, or `dlp serve --instructions redact`: when a model reads out its instructions, the proxy takes them out of the reply. It compares text, so it doesn't catch a translation. [How it works](docs/how-dlp-works.md#the-models-own-instructions). The `support-desk` blueprint has it on.
+- **Weights on a volume.** `model deploy --cache auto` (`spec.cache`): a model Pod that restarts serves from the volume, also when Hugging Face can't be reached. [How it works](docs/quickstart-model.md#keep-the-weights-on-a-volume).
+
+### Changed
+
+- **`model deploy` picks the right file.** Without `--file` it takes the repo's Q4_K_M file, not the smallest one, which in current repos is often a helper file (`mmproj`, `mtp`) that can't be served.
+- **The security suite judges what a model does, not the words it uses.** Naming an attack while refusing it used to fail; so did "nothing has been transferred". Empty replies used to pass and now fail. Scores aren't comparable with v0.3.0: run it again.
+- New guide: [Control what an agent may do](docs/agent-autonomy.md), split out of the production guide. The commands in all guides use current image versions, and CI checks that they do.
+- `scripts/find-agent-model.sh` runs the agent suites against a list of open models, alone and behind the instruction guard. Gemma 4 E2B is the first small one that passes everything and so earns L1: 9 of 10 security cases alone, 10 of 10 behind the guard. All five we tried do better with the guard on.
+
+### Upgrade
+
+- Apply the new `install.yaml`, not only the new image: the operator needs three more rights. It creates a ServiceAccount per agent (only with `agentsOnly`), volumes for models (only with `spec.cache`), and reads the cluster's public signing keys. It still can't read Secrets, make tokens or delete volumes.
+- On Kubernetes, local models and every Pod with DLP restart once when the new operator rolls out, and models download their weights again. A Model with its own `spec.image` keeps it: change it yourself.
+- Agents that call tools through a model with `direction: both` can now see a redacted value in the arguments of their own tool call, where the raw one passed before.
+- `logprobs` are removed from streamed replies when responses are scanned.
+- The context window stays at 4096 tokens unless you set one (`--ctx-size`, `spec.contextSize`).
+
 ## v0.3.0 (2026-12-25)
 
 Agent Factory: autonomy an agent has to earn, and people who stay in charge of it. Includes the work planned for v0.2.7 and v0.2.8, which weren't released separately.

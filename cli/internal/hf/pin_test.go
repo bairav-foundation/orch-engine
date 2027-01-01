@@ -93,3 +93,17 @@ func TestPinExplicitFileAndErrors(t *testing.T) {
 		t.Errorf("commit revision should skip the lookup, requests = %v", seen)
 	}
 }
+
+// Repos of current models ship helper files, smaller than the model itself.
+func TestIsModelFile(t *testing.T) {
+	for path, want := range map[string]bool{
+		"Qwen3.5-4B-Q4_K_M.gguf": true, "qwen2.5-0.5b-instruct-q2_k.gguf": true, "sub/Model-BF16.GGUF": true, "gemma-4-E2B-it-Q8_0.gguf": true,
+		"mmproj-Qwen3.5-4B-F16.gguf": false, "Qwen3.5-4B-MTP-Q4_0.gguf": false, "mtp-model.gguf": false, "model-draft.gguf": false, "imatrix.gguf": false,
+		"big-Q4_K_M-00002-of-00003.gguf": false, "README.md": false, "config.json": false,
+		"Smtpilot-7B-Q4_K_M.gguf": true, // "mtp" inside a word isn't a helper
+	} {
+		if got := IsModelFile(path); got != want {
+			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+	}
+}

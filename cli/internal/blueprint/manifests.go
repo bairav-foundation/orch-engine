@@ -61,6 +61,9 @@ func Manifests(bp *Blueprint, source string) []Object {
 		if d.Attachments != "" {
 			spec["attachments"] = d.Attachments
 		}
+		if d.Instructions != "" {
+			spec["instructions"] = d.Instructions
+		}
 		if len(d.CustomRules) > 0 {
 			var rules []interface{}
 			for _, r := range d.CustomRules {
@@ -92,6 +95,10 @@ func Manifests(bp *Blueprint, source string) []Object {
 			spec["accessTokenSecretRef"] = secretRef(m.AccessTokenSecret).object()
 			modelToken = true
 		}
+		if m.AgentsOnly {
+			spec["agentsOnly"] = true
+			modelToken = true
+		}
 		if dlpRef != nil {
 			spec["dlpRef"] = dlpRef
 		}
@@ -108,6 +115,9 @@ func Manifests(bp *Blueprint, source string) []Object {
 		}
 		if sk.AccessTokenSecret != "" {
 			spec["accessTokenSecretRef"] = secretRef(sk.AccessTokenSecret).object()
+		}
+		if sk.AgentsOnly {
+			spec["agentsOnly"] = true
 		}
 		if dlpRef != nil {
 			spec["dlpRef"] = dlpRef

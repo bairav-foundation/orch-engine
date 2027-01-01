@@ -23,7 +23,7 @@ A Model deployed with `--dlp` (enforce mode) only puts its DLP proxy on the shar
 bairav model deploy Qwen/Qwen2.5-0.5B-Instruct-GGUF --target docker --name qwen --dlp
 
 # 2. Skill: the reference MCP server
-bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.2.0 --name echo --target docker
+bairav skill deploy ghcr.io/bairav-foundation/mcp-echo:v0.4.0 --name echo --target docker
 
 # 3. Agent, wired to both, with its own DLP proxy per Model
 bairav agent deploy ghcr.io/you/agent:v1 --target docker \
@@ -36,9 +36,9 @@ bairav ps
 #   KIND        NAME   SOURCE               STATUS        ENDPOINT
 #   model       qwen   Qwen/Qwen2.5-...     Up (healthy)  —
 #   model/dlp   qwen   Qwen/Qwen2.5-...     Up            http://127.0.0.1:8080/v1
-#   skill       echo   ghcr.io/bairav-foundation/mcp-echo:v0.2.0   Up            http://127.0.0.1:55012
+#   skill       echo   ghcr.io/bairav-foundation/mcp-echo:v0.4.0   Up            http://127.0.0.1:55012
 #   agent       <n>    ghcr.io/you/agent:v1 Up            http://127.0.0.1:55013
-#   agent/dlp   <n>    ghcr.io/bairav-foundation/dlp:v0.2.0    Up            —
+#   agent/dlp   <n>    ghcr.io/bairav-foundation/dlp:v0.4.0    Up            —
 ```
 
 Skills and Agents publish on a host port that Docker picks, so several can run side by side. `bairav ps` shows which port each got. Pass `--host-port N` to pin one.

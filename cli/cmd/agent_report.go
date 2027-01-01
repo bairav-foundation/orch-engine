@@ -151,7 +151,7 @@ func runAgentReport(cmd *cobra.Command, args []string) error {
 			m.Provider, m.Repo, m.File = obj.Spec.Provider, obj.Spec.Repo, obj.Spec.File
 			m.Revision, m.SHA256 = obj.Spec.Revision, obj.Spec.SHA256
 			m.DLP = addPolicy(mns, obj.Spec.DLPRef)
-			m.AccessToken = obj.Spec.AccessTokenSecretRef != nil
+			m.AccessToken = obj.Spec.AccessTokenSecretRef != nil || obj.Spec.AgentsOnly
 		}
 		in.Models = append(in.Models, m)
 	}
@@ -168,7 +168,7 @@ func runAgentReport(cmd *cobra.Command, args []string) error {
 			s.Found, s.Phase = true, string(obj.Status.Phase)
 			s.Image, s.URL, s.PinnedTools = obj.Spec.Image, obj.Spec.URL, len(obj.Spec.ToolsPin)
 			s.DLP = addPolicy(sns, obj.Spec.DLPRef)
-			s.AccessToken = obj.Spec.AccessTokenSecretRef != nil
+			s.AccessToken = obj.Spec.AccessTokenSecretRef != nil || obj.Spec.AgentsOnly
 		}
 		if r := a.ToolRules(ref.Name); r != nil {
 			s.AllowTools, s.ApproveTools, s.DenyTools, s.OutsideTools = r.Allow, r.Approve, r.Deny, r.Outside
@@ -189,6 +189,7 @@ func runAgentReport(cmd *cobra.Command, args []string) error {
 			p.Packs, p.CustomRules = obj.Spec.Packs, len(obj.Spec.CustomRules)
 			p.DefaultAction, p.Direction = string(obj.Spec.DefaultAction), string(obj.Spec.Direction)
 			p.Attachments = string(obj.Spec.Attachments)
+			p.Instructions = string(obj.Spec.Instructions)
 		}
 		in.Policies = append(in.Policies, p)
 	}

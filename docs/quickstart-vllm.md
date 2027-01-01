@@ -18,7 +18,7 @@ It's marked experimental because we test it less than llama-server: the unit tes
 
 ## What the operator runs
 
-| | llama-server (default) | vLLM |
+| What | llama-server (default) | vLLM |
 |--|--|--|
 | Image | `ghcr.io/bairav-foundation/serving` | `vllm/vllm-openai:v0.20.2` |
 | Weights | one GGUF file | the whole repo (safetensors) |
@@ -46,7 +46,7 @@ bairav eval init > suite.yaml                      # a starter suite; edit it fo
 bairav eval run suite.yaml --endpoint http://localhost:8080/v1
 ```
 
-Weights are cached in an `emptyDir`, so a Pod restart downloads them again. A persistent cache is on the list.
+By default a Pod restart downloads the weights again. `--cache 100Gi` keeps them on a volume (size it for more than two versions of the model; vLLM's old ones aren't cleaned up).
 
 ## Limits
 

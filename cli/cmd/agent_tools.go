@@ -20,9 +20,9 @@ var toolRuleFlags = []string{"tool-allow", "tool-approve", "tool-deny", "tool-ou
 
 func addToolRuleFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArray("tool-deny", nil,
-		"k8s target: tools the agent never sees and may not call, as SKILL:TOOL[,TOOL...]; * matches anything, e.g. crm:delete_* (repeatable)")
+		"k8s target: tools the agent never sees and may not call, as SKILL:TOOL[,TOOL...]; * matches anything, e.g. crm:delete_*; takes the same conditions as --tool-approve (repeatable)")
 	cmd.Flags().StringArray("tool-approve", nil,
-		"k8s target: tools whose calls wait for a person at any autonomy level, as SKILL:TOOL[,TOOL...]; one argument can decide, e.g. 'crm:refund_order(amount > 50)'; needs --approver-secret (repeatable)")
+		"k8s target: tools whose calls wait for a person at any autonomy level, as SKILL:TOOL[,TOOL...]; a condition narrows it: 'crm:refund_order(amount > 50)' for one call, 'crm:refund_order(sum amount > 500/day)' or 'mail:send_email(count > 100/hour)' over time; needs --approver-secret (repeatable)")
 	cmd.Flags().StringArray("tool-allow", nil,
 		"k8s target: the only tools the agent gets from a Skill, as SKILL:TOOL[,TOOL...] (repeatable)")
 	cmd.Flags().StringArray("tool-outside", nil,

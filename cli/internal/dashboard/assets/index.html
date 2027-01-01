@@ -109,6 +109,26 @@ button{border-radius:10px;box-shadow:none}button:hover{transform:none;box-shadow
 .msg,.empty code{border-radius:10px}
 .tabs,.legend{border-color:var(--grey)}
 .legend i{border-top-color:#5b6b7e}
+/* Approvals (--approve): the one card that changes something. */
+#approvals{grid-column:1/-1;border:2px solid var(--amber)}
+#approvals .q{padding:.9rem;border-bottom:1px solid var(--grey)}
+#approvals .q:last-child{border-bottom:0}
+#approvals .who{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+#approvals .left{margin-left:auto;font-family:var(--mono);font-size:.8rem;color:var(--muted)}
+#approvals .left.soon{color:var(--coral);font-weight:700}
+#approvals pre{font-family:var(--mono);font-size:.82rem;background:var(--bg);border:1px solid var(--grey);border-radius:10px;padding:.6rem .7rem;margin:.6rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#approvals .careful{background:#fff7ed;color:#7b341e;border-radius:10px;padding:.45rem .7rem;margin-top:.6rem;font-size:.85rem}
+[data-theme=dark] #approvals .careful{background:#3a2a12;color:#fbd38d}
+#approvals .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+#approvals input{font:inherit;font-size:.88rem;flex:1;min-width:180px;padding:.35rem .7rem;border:1px solid var(--line2);border-radius:10px;background:var(--card);color:var(--ink)}
+#approvals button.yes{background:#0f6e78;color:#fff;border-color:#0f6e78}
+#approvals button.no{border-color:var(--coral);color:var(--coral)}
+[data-theme=dark] #approvals button.no{color:#fc8181;border-color:#fc8181}
+#approvals button:disabled{opacity:.5;cursor:default}
+#approvals .err{color:var(--coral);font-size:.85rem;margin-top:.4rem}
+[data-theme=dark] #approvals .err{color:#fc8181}
+#approvals .quiet{color:var(--muted);font-size:.88rem}
+button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 /* Phones (and the embed on the website): the graph should be on screen
    without scrolling, so the header and the counters shrink. */
 @media(max-width:600px){
@@ -151,6 +171,10 @@ button{border-radius:10px;box-shadow:none}button:hover{transform:none;box-shadow
     </span>
   </div>
   <div id="warnings"></div>
+  <section class="card" id="approvals" hidden aria-labelledby="apTitle">
+    <h2 id="apTitle">Waiting for you <span class="count" id="apCount" aria-live="polite"></span></h2>
+    <div id="apBody"></div>
+  </section>
   <div class="stats" id="stats"></div>
 
   <section class="card">
@@ -174,7 +198,7 @@ button{border-radius:10px;box-shadow:none}button:hover{transform:none;box-shadow
     <div id="table"></div>
   </section>
 </main>
-<footer>Read-only view · <a href="https://tech.bairavs.com/orch-engine/" target="_blank" rel="noopener">tech.bairavs.com/orch-engine</a></footer>
+<footer><span id="footMode">Read-only view</span> · <a href="https://tech.bairavs.com/orch-engine/" target="_blank" rel="noopener">tech.bairavs.com/orch-engine</a></footer>
 
 <script id="bairav-frames" type="application/json">/*BAIRAV_FRAMES*/null</script>
 <script>
@@ -444,10 +468,124 @@ function schedule(){
   $("playBtn").setAttribute("aria-label", state.playing ? "Pause" : "Play"); $("playBtn").title = state.playing ? "Pause" : "Play";
 }
 
+// ---------- approvals (bairav dashboard --approve) ----------
+// The key is in the link the terminal printed. It moves from the address bar
+// to this tab's storage, so it isn't in a bookmark, the history or a screenshot.
+var AP = { key: "", agents: null, err: "", reason: {}, sure: "", busy: {}, note: {}, drawn: "", on: false };
+function takeKey(){
+  var m = /[#&]key=([0-9a-f]{32,})/.exec(location.hash);
+  try {
+    if (m) sessionStorage.setItem("bairav-key", m[1]);
+    AP.key = m ? m[1] : sessionStorage.getItem("bairav-key") || "";
+  } catch (e) { AP.key = m ? m[1] : ""; }
+  if (m) history.replaceState(null, "", location.pathname);
+}
+function apFetch(opts){
+  opts = opts || {}; opts.cache = "no-store"; opts.headers = opts.headers || {}; opts.headers["X-Bairav-Key"] = AP.key;
+  return fetch("/api/approvals", opts).then(function(r){
+    return r.json().then(function(j){ if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j; });
+  });
+}
+function pollApprovals(){
+  if (!AP.key){ AP.err = "Open the dashboard with the link in your terminal to approve calls: it has the key."; drawApprovals(); return; }
+  return apFetch().then(function(j){ AP.agents = j.agents; AP.err = ""; }, function(e){ AP.err = e.message; }).then(drawApprovals);
+}
+function decide(a, id, decision){
+  var k = a.namespace + "/" + a.agent + "/" + (id || "alert");
+  if (AP.busy[k]) return;
+  AP.busy[k] = true; AP.sure = ""; AP.note[k] = ""; drawApprovals(true);
+  apFetch({method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({namespace:a.namespace, agent:a.agent, id:id || "", decision:decision, reason:(AP.reason[k] || "").trim()})
+  }).then(function(){ delete AP.reason[k]; }, function(e){ AP.note[k] = e.message; })
+    .then(function(){ delete AP.busy[k]; return pollApprovals(); }).then(function(){ drawApprovals(true); });
+}
+function timeLeft(iso){
+  var s = Math.round((new Date(iso) - Date.now()) / 1000);
+  return s <= 0 ? "too late, refused" : "refused in " + (s >= 60 ? Math.floor(s/60) + "m " : "") + (s % 60) + "s if nobody answers";
+}
+function tick(){
+  Array.prototype.forEach.call(document.querySelectorAll("#approvals [data-expires]"), function(n){
+    var iso = n.getAttribute("data-expires"); n.textContent = timeLeft(iso);
+    n.className = "left" + (new Date(iso) - Date.now() < 30000 ? " soon" : "");
+  });
+}
+function drawApprovals(force){
+  var box = $("approvals"); box.hidden = false;
+  var agents = AP.agents || [], n = 0, review = 0;
+  agents.forEach(function(a){ n += (a.waiting || []).length; review += (a.review || []).length; });
+  document.title = (n ? "(" + n + ") " : "") + "BAIRAVS Orch Engine — Dashboard";
+  // Draw only when something changed: never under a person who is typing a
+  // reason or about to press a button.
+  var now = JSON.stringify([agents, AP.err]);
+  if (!force && now === AP.drawn){ tick(); return; }
+  AP.drawn = now;
+  var had = document.activeElement && document.activeElement.id, caret = had && document.activeElement.selectionStart;
+  $("apCount").textContent = n ? n + (n === 1 ? " call" : " calls") : "";
+  var b = clear($("apBody"));
+  if (AP.err) b.appendChild(el("div",{cls:"q"},[el("div",{cls:"err",role:"alert",text:AP.err})]));
+  agents.forEach(function(a){
+    var who = a.namespace + "/" + a.agent;
+    if (a.error) b.appendChild(el("div",{cls:"q"},[el("b",{text:who}), el("div",{cls:"err",text:a.error})]));
+    if (a.alert) b.appendChild(alertRow(a, who));
+    (a.waiting || []).forEach(function(c){ b.appendChild(callRow(a, who, c, true)); });
+    (a.review || []).forEach(function(c){ b.appendChild(callRow(a, who, c, false)); });
+  });
+  if (!n && !review && !AP.err) b.appendChild(el("div",{cls:"q quiet",text: agents.length ? "Nothing is waiting." : "No agent here has calls that wait for a person."}));
+  var done = [];
+  agents.forEach(function(a){ (a.done || []).forEach(function(c){ done.push([a, c]); }); });
+  done.sort(function(x, y){ return y[1].created.localeCompare(x[1].created); });
+  if (done.length){
+    b.appendChild(el("div",{cls:"q quiet"}, [el("div",{text:"Latest decisions"})].concat(done.slice(0, 5).map(function(d){
+      return el("div",{text: d[1].status + " · " + d[1].tools + " · " + d[0].agent + (d[1].by ? " · by " + d[1].by : "") + (d[1].reason ? ": " + d[1].reason : "")});
+    }))));
+  }
+  tick();
+  if (had && $(had)){ $(had).focus(); if (caret != null && $(had).setSelectionRange) $(had).setSelectionRange(caret, caret); }
+}
+function alertRow(a, who){
+  var k = who + "/alert";
+  return el("div",{cls:"q"},[
+    el("div",{cls:"who"},[el("span",{cls:"act alert",text:"alert"}), el("b",{text:who}), el("span",{cls:"left",text:"until " + new Date(a.alertUntil).toLocaleTimeString()})]),
+    el("div",{cls:"careful",text:a.alert + ". Its actions wait for you until then."}),
+    el("div",{cls:"row",style:"margin-top:.6rem"},[button("clear-" + k, "", "I looked, it's fine", AP.busy[k], function(){ decide(a, "", "clear"); })]),
+    AP.note[k] ? el("div",{cls:"err",role:"alert",text:AP.note[k]}) : null
+  ]);
+}
+function button(id, cls, text, off, f){
+  var b = el("button",{id:id, cls:cls, text:text, type:"button", onclick:f}); b.disabled = !!off; return b;
+}
+function callRow(a, who, c, waiting){
+  var k = who + "/" + c.id, sure = AP.sure === k;
+  var input = el("input",{id:"why-" + k, type:"text", maxlength:"500", placeholder: waiting ? "Reason (the agent sees it if you deny)" : "Note (optional)", "aria-label":"Reason for " + c.tools});
+  input.value = AP.reason[k] || "";
+  input.addEventListener("input", function(){ AP.reason[k] = input.value; });
+  var buttons = waiting ? [
+    // Two clicks to approve: the second names the tool, so a row that moved can't be approved by accident.
+    button("yes-" + k, "yes", sure ? "Yes, run " + trunc(c.tools, 40) : "Approve…", AP.busy[k], function(){ if (AP.sure === k) decide(a, c.id, "approve"); else { AP.sure = k; drawApprovals(true); } }),
+    button("no-" + k, "no", "Deny", AP.busy[k], function(){ decide(a, c.id, "deny"); })
+  ] : [button("seen-" + k, "", "Reviewed", AP.busy[k], function(){ decide(a, c.id, "review"); })];
+  var left = el("span",{cls:"left"});
+  if (waiting && c.expires) left.setAttribute("data-expires", c.expires); else left.textContent = "ran " + new Date(c.created).toLocaleTimeString();
+  return el("div",{cls:"q"},[
+    el("div",{cls:"who"},[el("span",{cls:"act held",text: waiting ? "waiting" : "to review"}), el("b",{text:c.tools}), el("span",{text:who + (c.skill ? " · Skill " + c.skill : "")}), left]),
+    c.warning ? el("div",{cls:"careful",text:"Careful: " + c.warning}) : null,
+    el("pre",{text:c.args || "{}"}),
+    el("div",{cls:"row"},[input].concat(buttons)),
+    AP.note[k] ? el("div",{cls:"err",role:"alert",text:AP.note[k]}) : null
+  ]);
+}
+function approvalsLoop(){ Promise.resolve(pollApprovals()).then(function(){ if (AP.key) setTimeout(approvalsLoop, 3000); }); }
+function startApprovals(){
+  if (AP.on) return; AP.on = true;
+  $("footMode").textContent = "Approving is on";
+  setInterval(tick, 1000); approvalsLoop();
+}
+
 // ---------- live polling ----------
 function poll(){
   fetch("/api/snapshot", {cache:"no-store"}).then(function(r){ return r.json(); }).then(function(s){
     state.snap = s; render();
+    if (s.canApprove) startApprovals();
   }).catch(function(err){
     if (!state.snap) state.snap = {models:[],skills:[],agents:[],dlpPolicies:[],grants:[],audit:[],warnings:["dashboard API unreachable: " + err]};
     else state.snap.warnings = ["dashboard API unreachable — is `bairav dashboard` still running?"];
@@ -469,6 +607,7 @@ if (DEMO){
   $("playBtn").addEventListener("click", function(){ state.playing = !state.playing; schedule(); });
   showFrame(0);
 } else {
+  takeKey();
   poll();
 }
 })();

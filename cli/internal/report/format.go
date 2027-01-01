@@ -219,8 +219,12 @@ func policyLine(p Policy) string {
 	if att == "" {
 		att = "audit"
 	}
-	return fmt.Sprintf("%s: packs %s, %d custom rules, %s, %s, attachments %s",
+	line := fmt.Sprintf("%s: packs %s, %d custom rules, %s, %s, attachments %s",
 		p.Ref, orDash(strings.Join(p.Packs, ", ")), p.CustomRules, orDash(p.DefaultAction), orDash(p.Direction), att)
+	if p.Instructions != "" {
+		line += ", instructions " + p.Instructions
+	}
+	return line
 }
 
 func egressLine(e *Egress) string {

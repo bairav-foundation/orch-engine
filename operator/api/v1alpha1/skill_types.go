@@ -78,6 +78,15 @@ type SkillSpec struct {
 	// +optional
 	AccessTokenSecretRef *corev1.SecretKeySelector `json:"accessTokenSecretRef,omitempty"`
 
+	// AgentsOnly closes the same way without a shared secret. Each agent that
+	// references the Skill proves who it is with a token of its own: signed
+	// by the cluster, good for this Skill only, replaced every hour. Needs
+	// the MCP proxy, like AccessTokenSecretRef. With both set, either gets a
+	// caller in, which is how to move from one to the other. An agent in
+	// another namespace needs an AccessGrant and nothing else.
+	// +optional
+	AgentsOnly bool `json:"agentsOnly,omitempty"`
+
 	// DLPRef enforces a DLPPolicy (same namespace) on this Skill's
 	// traffic: tool-call arguments on the way in, tool results on the way
 	// out. For an image Skill the proxy runs in the Skill's own Pod and a

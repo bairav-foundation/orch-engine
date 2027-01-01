@@ -239,10 +239,14 @@ type AgentToolRules struct {
 	// +optional
 	Allow []string `json:"allow,omitempty"`
 	// Approve are tools whose every call waits for a person, whatever the
-	// agent's level (needs approvals.approverSecretRef to be approvable).
+	// agent's level (needs approvals.approverSecretRef to be approvable). A
+	// condition narrows it: refund_order(amount > 50) for one call,
+	// refund_order(sum amount > 500/day) or send_email(count > 100/hour)
+	// for what the agent did before.
 	// +optional
 	Approve []string `json:"approve,omitempty"`
-	// Deny are tools the agent never sees and may not call.
+	// Deny are tools the agent never sees and may not call. Takes the same
+	// conditions as approve.
 	// +optional
 	Deny []string `json:"deny,omitempty"`
 	// Outside are tools whose results come from people you don't know, like

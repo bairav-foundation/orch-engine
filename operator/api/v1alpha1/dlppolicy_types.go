@@ -152,7 +152,18 @@ type DLPPolicySpec struct {
 	// existing policies keep their spec, and their Pods don't restart.
 	// +optional
 	Attachments DLPAttachments `json:"attachments,omitempty"`
+
+	// Instructions is what the proxy does with a reply that repeats the
+	// system prompt: "off" (empty = off), "audit" records it, "redact"
+	// blacks it out. Works on model traffic, whatever Direction says. No
+	// schema default, for the same reason as Attachments.
+	// +optional
+	Instructions DLPInstructions `json:"instructions,omitempty"`
 }
+
+// DLPInstructions is the policy for replies that repeat the instructions.
+// +kubebuilder:validation:Enum=off;audit;redact
+type DLPInstructions string
 
 // DLPAttachments is the policy for attachments (images, PDFs, audio, files).
 // +kubebuilder:validation:Enum=audit;block;scan;redact

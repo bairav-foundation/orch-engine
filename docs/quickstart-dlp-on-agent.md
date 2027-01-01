@@ -187,9 +187,13 @@ Editing the policy rolls the Agent automatically. The Pod template carries an `o
 
 A policy with `customRules` and no `packs` sets `BAIRAV_DLP_PACK=none` on the sidecar, so the CLI's `global-safe` default doesn't come back in. The always-on built-ins still apply.
 
+## Keep the system prompt in
+
+`spec.instructions: redact` on the policy stops a model from reading out its system prompt: the sidecar compares each reply with the instructions in the request and takes out what was copied ([how](how-dlp-works.md#the-models-own-instructions)). `audit` only logs it. It applies to the model side; a Skill that uses the same policy ignores it.
+
 ## Streaming
 
-`stream: true` responses on `/chat/completions` and `/completions` are redacted as they stream. The sidecar keeps one buffer per choice and holds back the last 128 bytes, so a span split across chunks (`jane@co` | `rp.com`) is still caught. Held text is flushed when the choice sends `finish_reason`, on `[DONE]`, or when the upstream closes. The cost is that text arrives about 128 bytes behind the model. The last token lands at the same time as before.
+`stream: true` responses are redacted as they stream. The sidecar keeps one buffer per text (the answer, the reasoning, each tool call's arguments) and holds back its last 128 bytes, so a span split across chunks (`jane@co` | `rp.com`) is still caught. Held text is flushed when the choice sends `finish_reason`, on `[DONE]`, or when the upstream closes. The cost is that text arrives about 128 bytes behind the model. The last token lands at the same time as before.
 
 ## Enforce at the model instead (no bypass)
 

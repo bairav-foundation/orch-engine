@@ -204,21 +204,17 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"bairav: missing or invalid token (Authorization: Bearer <token>)")
 		return
 	}
-	agent := ""
-	if want := m.opt.RequireSkillToken; want != "" {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get(SkillTokenHeader)), []byte(want)) != 1 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(mcpErrorReply(nil, MCPCallerCode,
-				"bairav: this Skill only takes calls through an agent's tool guard. Use the BAIRAV_SKILL_*_ENDPOINT the operator gave the agent."))
-			p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
-				Action: ActionBlock, Event: "mcp_caller_refused", LatencyMS: time.Since(started).Milliseconds()})
-			return
-		}
-		// Only a guard holds the token, so its word on who's calling counts.
-		if agent = r.Header.Get(AgentHeader); len(agent) > 256 {
-			agent = agent[:256]
-		}
+	agent, why := p.caller(r, m.opt.RequireSkillToken, func(r *http.Request) bool {
+		return subtle.ConstantTimeCompare([]byte(r.Header.Get(SkillTokenHeader)), []byte(m.opt.RequireSkillToken)) == 1
+	})
+	if why != "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(mcpErrorReply(nil, MCPCallerCode,
+			"bairav: this Skill only takes calls from its agents, through their tool guard. Use the BAIRAV_SKILL_*_ENDPOINT the operator gave the agent."))
+		p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
+			Action: ActionBlock, Event: "mcp_caller_refused", Agent: agent, Reason: why, LatencyMS: time.Since(started).Milliseconds()})
+		return
 	}
 	if p.cfg.AuditRequired && p.auditFailures.Load() > 0 {
 		writeJSONError(w, http.StatusServiceUnavailable, "audit_unavailable",
@@ -326,16 +322,36 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.writeAudit(entry)
 		return
 	}
+	// Limits over time come last: only a call that nothing else stops counts.
+	var past []overLimit
+	giveBack := func() {}
+	if hasBody {
+		var denied []overLimit
+		denied, past, giveBack = m.opt.Rules.spend(msg)
+		if len(past) > 0 && m.approve == nil {
+			denied = append(denied, past...) // nobody to ask
+		}
+		if len(denied) > 0 {
+			giveBack()
+			m.refuse(w, msg, &entry, started, MCPToolRuleCode, "mcp_rule_blocked", whys(denied), toolRuleHint(m.opt.AgentName, whys(denied)))
+			m.countRefusal()
+			return
+		}
+	}
 	if hasBody && m.approve != nil {
-		if tools, hold := m.needsPerson(msg); len(tools) > 0 {
+		if tools, hold := m.needsPerson(msg, past); len(tools) > 0 {
 			exact, shown := heldArguments(msg, p.detectors)
 			c := HeldCall{Agent: m.opt.AgentName, Skill: m.opt.SkillName, Tools: tools, Exact: exact, Shown: shown}
 			if a, on := m.alert.active(); on {
 				c.Warning = a.String()
 			}
+			if len(past) > 0 {
+				c.Warning = strings.TrimPrefix(c.Warning+"; "+strings.Join(whys(past), "; "), "; ")
+			}
 			if !hold {
 				m.approve.Record(c) // L2: goes ahead, a person looks later
 			} else if a := m.approve.Request(r.Context(), c); a.Status != ApprovalApproved {
+				giveBack()
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(mcpErrorReply(msg, MCPApprovalCode, approvalHint(a)))
@@ -351,6 +367,7 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			// Other calls may have cut the agent off while this one waited.
 			if hold && m.trip.isStopped() {
+				giveBack()
 				m.refuse(w, msg, &entry, started, MCPStoppedCode, "mcp_agent_stopped", nil,
 					stoppedHint(m.opt.AgentName, m.opt.SkillName, m.opt.MaxRefusals))
 				return
@@ -368,8 +385,12 @@ func (m *MCPProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // needsPerson returns the tools in a message a person has to see, and
 // whether the message must wait for them (or, at L2, only be recorded).
-func (m *MCPProxy) needsPerson(msg interface{}) (tools []string, hold bool) {
+// past are the calls beyond a limit over time.
+func (m *MCPProxy) needsPerson(msg interface{}, past []overLimit) (tools []string, hold bool) {
 	var asked []string
+	for _, o := range past {
+		asked = append(asked, o.tool)
+	}
 	for _, c := range toolCalls(msg) {
 		if m.opt.Rules.asks(c) {
 			asked = append(asked, c.name)
@@ -477,7 +498,11 @@ func (m *MCPProxy) forward(w http.ResponseWriter, r *http.Request, body []byte, 
 	// Ours, never the caller's, and never the MCP server's business.
 	req.Header.Del(SkillTokenHeader)
 	req.Header.Del(AgentHeader)
+	req.Header.Del(IdentityHeader)
 	req.Header.Del(ApproverTokenHeader)
+	if t := m.p.cfg.Identity.Token(); t != "" {
+		req.Header.Set(IdentityHeader, t)
+	}
 	if m.opt.SendSkillToken != "" {
 		req.Header.Set(SkillTokenHeader, m.opt.SendSkillToken)
 		req.Header.Set(AgentHeader, m.opt.AgentID)

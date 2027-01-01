@@ -228,6 +228,23 @@ Pinned:    Qwen/Qwen2.5-0.5B-Instruct-GGUF @ 9217f5db79a2, qwen2.5-0.5b-instruct
 
 The serving container checks the file on every start: a changed or tampered cache is downloaded again, and a download that doesn't match is refused, so the model can't change under you. Run `deploy` again to move to a newer version on purpose. `--revision <branch|tag|commit>` picks the version; `--no-pin` follows the branch with no check.
 
+## Keep the weights on a volume
+
+On Kubernetes the weights live in the Pod by default, so a Pod that restarts or moves downloads them again. `--cache` keeps them on a PersistentVolumeClaim:
+
+```bash
+bairav model deploy Qwen/Qwen2.5-1.5B-Instruct-GGUF --target k8s --namespace shared-models --cache auto
+# Cache:     3Gi volume for the weights
+```
+
+`auto` is 2.5 times the model file, so an upgrade fits next to the model it replaces. Or give a size (`--cache 20Gi`), and a StorageClass with `--cache-class` (default: the cluster's).
+
+- A restarted Pod serves from the volume, also when Hugging Face can't be reached. The file is still checked against its pinned SHA-256.
+- Each repo and revision has its own directory. When a new model doesn't fit, the oldest one is deleted, never the one being served.
+- A normal volume can be used on one node at a time, so in an upgrade the new Pod starts on the old one's node. If that node can't hold both, use `--strategy recreate`, or a StorageClass that supports `ReadWriteMany` with `spec.cache.accessMode: ReadWriteMany`.
+- Later deploys keep the volume; `--cache ""` goes back to weights in the Pod. The claim is deleted with the Model (`bairav model undeploy`), not before.
+- `bairav model status NAME` shows `CacheReady`, and why when it isn't.
+
 ## Path 3: Bare process (`bairav model serve`)
 
 No container and no cluster: the CLI starts `llama-server` directly. Useful on machines without Docker, or when you want to tune `llama-server` flags by hand.
@@ -253,6 +270,8 @@ State lives at `~/.bairav/run/port-<N>.json`; `ps` prunes stale entries on every
 | "I want the Kubernetes resources, grants and dashboard" | **k8s** |
 | "I have no Docker, or I want to tune llama-server myself" | **serve** (bare process) |
 | "I'm going to ship this to a real cluster" | **k8s** (same code path as production) |
+
+Without `--file`, the repo's Q4_K_M file is used, or the smallest model file if it has none.
 
 The docker and k8s targets run the same serving image with the same `BAIRAV_REPO / BAIRAV_PORT / BAIRAV_FILE / BAIRAV_CTX_SIZE` env contract. A model that works on docker will work on k8s and vice versa.
 

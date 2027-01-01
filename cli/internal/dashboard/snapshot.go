@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package dashboard serves `bairav dashboard`: a local, read-only web
-// console for the Orch Engine graph. The UI is one embedded HTML file; the
-// only API is GET /api/snapshot, a JSON document describing everything the
-// CLI can see (K8s via the user's kubeconfig, docker via container labels).
+// console for the Orch Engine graph. The UI is one embedded HTML file; its
+// API is GET /api/snapshot, a JSON document describing everything the CLI
+// can see (K8s via the user's kubeconfig, docker via container labels).
+// With --approve there's also /api/approvals (approvals.go).
 //
 // The same UI also runs with no server at all: Export writes a single
 // self-contained HTML file with scripted demo frames inlined, which is what
@@ -25,8 +26,9 @@ type Snapshot struct {
 	DLPPolicies []PolicyNode `json:"dlpPolicies"`
 	Grants      []GrantNode  `json:"grants"`
 	Audit       []AuditEvent `json:"audit"`
-	Warnings    []string     `json:"warnings,omitempty"` // e.g. "kubernetes unreachable"
-	Caption     string       `json:"caption,omitempty"`  // demo frames only
+	Warnings    []string     `json:"warnings,omitempty"`   // e.g. "kubernetes unreachable"
+	CanApprove  bool         `json:"canApprove,omitempty"` // --approve: /api/approvals is there
+	Caption     string       `json:"caption,omitempty"`    // demo frames only
 }
 
 // Node is a Model or Skill.

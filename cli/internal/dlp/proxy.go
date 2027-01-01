@@ -132,6 +132,11 @@ type Config struct {
 	// OCR reads images for attachments: scan. Required in scan mode.
 	OCR OCR
 
+	// Instructions is what to do with a reply that repeats the system prompt
+	// (instructions.go): off (default), audit or redact. It works whatever
+	// Direction says.
+	Instructions InstructionMode
+
 	// Metrics, when set, counts every decision (served on /metrics by the
 	// CLI's metrics listener).
 	Metrics *Metrics
@@ -147,6 +152,13 @@ type Config struct {
 	// presents to the model, along with AgentID ("namespace/name").
 	SendToken string
 	AgentID   string
+
+	// Callers is set on the proxy of a Model or Skill with spec.agentsOnly:
+	// only the agents it accepts get through (or a caller with the access
+	// token, when there is one too). See identity.go.
+	Callers *Callers
+	// Identity is set on an agent's guards: the token they show there.
+	Identity IdentityFile
 }
 
 // ModelTokenHeader carries a Model's access token from an agent's DLP sidecar
@@ -246,8 +258,11 @@ type AuditEntry struct {
 	// text itself isn't logged.
 	InjectionScore float64 `json:"injection_score,omitempty"`
 	// Agent is the calling agent ("namespace/name"), on a Skill or Model
-	// that requires an access token: the caller's sidecar vouches for it.
+	// that requires an access token (the caller's sidecar vouches for it) or
+	// an identity (spec.agentsOnly: it's proven).
 	Agent string `json:"agent,omitempty"`
+	// Reason says why a caller was refused.
+	Reason string `json:"reason,omitempty"`
 	// Approval is set on autonomy L1 and L2 records: the held or recorded
 	// call's id, its outcome and who decided.
 	Approval *AuditApproval `json:"approval,omitempty"`
@@ -312,6 +327,9 @@ func NewProxy(cfg Config) (*Proxy, error) {
 		return nil, fmt.Errorf("dlp: attachments must be audit or block (got %q)", cfg.Attachments)
 	}
 	cfg.Attachments = mode
+	if cfg.Instructions, ok = ParseInstructionMode(string(cfg.Instructions)); !ok {
+		return nil, fmt.Errorf("dlp: instructions must be off, audit or redact")
+	}
 	if mode.reads() && cfg.OCR == nil {
 		return nil, fmt.Errorf("dlp: attachments: scan needs an OCR server (--ocr-url or BAIRAV_DLP_OCR_URL)")
 	}
@@ -358,18 +376,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"bairav: missing or invalid token (Authorization: Bearer <token>)")
 		return
 	}
-	agent := ""
-	if p.cfg.RequireToken != "" {
-		if !p.hasModelToken(r) {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized",
-				"bairav: this model needs an access token; agents reach it through their DLP sidecar (the BAIRAV_MODEL_*_ENDPOINT the operator gave the agent)")
-			p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
-				Action: ActionBlock, Event: "model_caller_refused"})
-			return
-		}
-		if agent = r.Header.Get(AgentHeader); len(agent) > 256 {
-			agent = agent[:256]
-		}
+	agent, why := p.caller(r, p.cfg.RequireToken, p.hasModelToken)
+	if why != "" {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized",
+			"bairav: this model only answers its agents, through their DLP sidecar (the BAIRAV_MODEL_*_ENDPOINT the operator gave the agent), or a caller with its access token")
+		p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
+			Action: ActionBlock, Event: "model_caller_refused", Agent: agent, Reason: why})
+		return
 	}
 	if p.cfg.AuditRequired && p.auditFailures.Load() > 0 {
 		writeJSONError(w, http.StatusServiceUnavailable, "audit_unavailable",
@@ -383,7 +396,19 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// inspect (llama-server's native /completion, /infill, /tokenize, ...):
 	// otherwise a caller simply picks an uninspected endpoint.
 	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	case http.MethodOptions: // CORS preflight, no data either way
+	case http.MethodGet, http.MethodHead:
+		// Reads aren't inspected, so only the ones known to carry no
+		// prompts or replies pass. Model servers have others: llama-server's
+		// /slots shows what other callers sent, and /v1/stream and
+		// /v1/responses/{id} hand out a finished reply again, unredacted.
+		if !isHarmlessRead(r.URL.Path) {
+			writeJSONError(w, http.StatusNotFound, "path_not_inspected",
+				fmt.Sprintf("bairav DLP: %s %s could return prompts or replies that DLP hasn't seen, so it isn't forwarded", r.Method, r.URL.Path))
+			p.writeAudit(AuditEntry{Timestamp: started.UTC(), Method: r.Method, Path: r.URL.Path, Direction: p.direction,
+				Action: ActionBlock, Event: "read_refused", Agent: agent})
+			return
+		}
 	default:
 		if !isInferencePath(r.URL.Path) {
 			writeJSONError(w, http.StatusNotFound, "path_not_inspected",
@@ -610,6 +635,19 @@ func isInferencePath(path string) bool {
 	return false
 }
 
+// isHarmlessRead reports whether a GET may go to the model server: its
+// health, its version and the models it lists.
+func isHarmlessRead(path string) bool {
+	for _, s := range []string{"/health", "/version", "/models"} {
+		if strings.HasSuffix(path, s) {
+			return true
+		}
+	}
+	// One model: /v1/models/{id}; ids can contain a slash.
+	_, id, ok := strings.Cut(path, "/models/")
+	return ok && id != "sse"
+}
+
 // canonicalPath folds the spellings an HTTP server may treat as the same
 // route ("/v1/Chat/Completions/", "/v1//chat/completions") into one, so a
 // variant can't skip inspection and then be redirected upstream to the
@@ -631,7 +669,7 @@ func (p *Proxy) inspect(path string, body []byte) (rewritten []byte, hits []Hit)
 	if !isInferencePath(path) {
 		return body, nil
 	}
-	return p.walkBody(body, false)
+	return p.walkBody(body)
 }
 
 // attachmentsIn returns the attachments in a request body. Only inference
@@ -742,9 +780,13 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, body []byte, ent
 	// Ours, never the caller's.
 	req.Header.Del(ModelTokenHeader)
 	req.Header.Del(AgentHeader)
+	req.Header.Del(IdentityHeader)
 	if p.cfg.SendToken != "" {
 		req.Header.Set(ModelTokenHeader, p.cfg.SendToken)
 		req.Header.Set(AgentHeader, p.cfg.AgentID)
+	}
+	if t := p.cfg.Identity.Token(); t != "" {
+		req.Header.Set(IdentityHeader, t)
 	}
 	p.applyProviderAuth(req.Header, r.URL.Path)
 	req.ContentLength = int64(len(body))
@@ -765,20 +807,19 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, body []byte, ent
 		stripProviderHeaders(resp.Header)
 	}
 
-	// Decide: buffer-and-scan (response-side inspection eligible), or
-	// stream through unchanged. Streaming responses (text/event-stream)
-	// always pass through — see Direction docstring.
+	// Decide: buffer and scan, redact as it streams, or (direction:
+	// request) pass it through unchanged.
 	contentType := resp.Header.Get("Content-Type")
 	isStream := strings.Contains(strings.ToLower(contentType), "text/event-stream")
 
-	if p.direction.inspectsResponse() {
+	if scan := p.replyScanner(r.URL.Path, body); scan != nil {
 		if !isStream {
-			p.forwardBuffered(w, r, resp, entry, started)
+			scan.forwardBuffered(w, r, resp, entry, started)
 			return
 		}
 		// SSE streams of known shapes are redacted incrementally.
 		if kind := streamKind(r.URL.Path); kind != "" {
-			p.forwardStream(w, resp, kind, entry, started)
+			scan.forwardStream(w, resp, kind, entry, started)
 			return
 		}
 	}
@@ -823,7 +864,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, body []byte, ent
 // The upstream is trusted to eventually close its body; we bound the
 // read implicitly via the caller's request context (see http.Client's
 // Timeout=0 + context cancellation).
-func (p *Proxy) forwardBuffered(w http.ResponseWriter, r *http.Request, resp *http.Response, entry *AuditEntry, started time.Time) {
+func (p *replyScanner) forwardBuffered(w http.ResponseWriter, r *http.Request, resp *http.Response, entry *AuditEntry, started time.Time) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err == nil && len(body) > maxResponseBytes {
 		err = fmt.Errorf("response over %d bytes, too large to inspect", maxResponseBytes)
@@ -882,129 +923,92 @@ func actionRank(a Action) int {
 	return 0
 }
 
-// inspectResponse is the response-body counterpart to inspect(). Parses
-// the JSON shape based on the request path (chat/completions has
-// choices[].message.content; completions has choices[].text; embeddings
-// carry no user-visible text). Redact-effective hits are replaced in-
-// place; audit_only-effective hits are logged only; block-effective hits
-// are treated as redact on the response side (we cannot un-send a 200
-// once the upstream committed, and dropping the reply mid-flight would
-// be worse than redacting).
-func (p *Proxy) inspectResponse(path string, body []byte) ([]byte, []Hit) {
-	switch {
-	case strings.HasSuffix(path, "/chat/completions"):
-		return p.inspectResponseChat(body)
-	case strings.HasSuffix(path, "/messages"):
-		return p.inspectResponseMessages(body)
-	case strings.HasSuffix(path, "/completions"):
-		return p.inspectResponseCompletions(body)
-	default:
-		return body, nil
-	}
+// replyScanner is what scans the reply to one request: the policy's detectors
+// when direction includes the response, and a guard for that request's own
+// instructions when that's on. nil when neither applies.
+type replyScanner struct {
+	*Proxy
+	detectors []Detector
+	hold      int // bytes held back at the end of a stream
 }
 
-// inspectResponseChat handles {"choices":[{"message":{"role":"...","content":"..."}}]}.
-func (p *Proxy) inspectResponseChat(body []byte) ([]byte, []Hit) {
-	var payload map[string]interface{}
-	if err := decodeJSON(body, &payload); err != nil {
-		return body, nil
+func (p *Proxy) replyScanner(path string, request []byte) *replyScanner {
+	s := &replyScanner{Proxy: p, hold: streamHoldback}
+	if p.direction.inspectsResponse() {
+		s.detectors = p.detectors
 	}
-	rawChoices, ok := payload["choices"].([]interface{})
-	if !ok {
-		return body, nil
+	if streamKind(path) != "" {
+		if g := newInstructionGuard(request, p.cfg.Instructions); g != nil {
+			s.detectors = append(append([]Detector(nil), s.detectors...), g)
+			s.hold = g.hold
+		}
 	}
-	var allHits []Hit
-	changed := false
-	for _, c := range rawChoices {
-		choice, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		msg, ok := choice["message"].(map[string]interface{})
-		if !ok {
-			continue
-		}
-		content, ok := msg["content"].(string)
-		if !ok {
-			continue
-		}
-		hits := Scan(content, p.detectors)
-		if len(hits) == 0 {
-			continue
-		}
-		allHits = append(allHits, hits...)
-		// On the response side, ALL non-audit_only hits get redacted.
-		// Block on response is a nonsense (upstream already answered);
-		// treat block-effective hits as redact so the caller doesn't
-		// see the raw PII.
-		toRedact := make([]Hit, 0, len(hits))
-		for _, h := range hits {
-			if effectiveAction(h, p.cfg.Action) != ActionAuditOnly {
-				toRedact = append(toRedact, h)
-			}
-		}
-		if len(toRedact) == 0 {
-			continue
-		}
-		msg["content"] = Redact(content, toRedact)
-		changed = true
+	if len(s.detectors) == 0 {
+		return nil
 	}
-	if !changed {
-		return body, allHits
-	}
-	out, err := json.Marshal(payload)
-	if err != nil {
-		return body, allHits
-	}
-	return out, allHits
+	return s
 }
 
-// inspectResponseCompletions handles {"choices":[{"text":"..."}]}.
-func (p *Proxy) inspectResponseCompletions(body []byte) ([]byte, []Hit) {
+// walk redacts every string of a reply; see walkStrings.
+func (p *replyScanner) walk(v interface{}, hits *[]Hit, changed *bool) interface{} {
+	return walkStrings(v, p.detectors, p.cfg.Action, true, hits, changed)
+}
+
+// inspectResponse is the response-body counterpart to inspect(). Every
+// string of the reply is scanned: the answer, but also the model's reasoning,
+// a refusal, tool-call arguments and the Responses API's output items. As on
+// the request side, looking only at the fields we know leaves new ones as
+// silent bypasses. Embeddings are numbers and pass.
+//
+// Redact-effective hits are replaced in place; audit_only-effective hits are
+// logged only; block-effective hits are treated as redact (we cannot un-send
+// a 200 once the upstream committed, and dropping the reply would be worse
+// than redacting).
+func (p *replyScanner) inspectResponse(path string, body []byte) ([]byte, []Hit) {
+	if streamKind(path) == "" {
+		return body, nil
+	}
+	var hits []Hit
+	changed := false
 	var payload map[string]interface{}
 	if err := decodeJSON(body, &payload); err != nil {
-		return body, nil
+		// Not the JSON we expect (a proxy's error page): redact it as text.
+		out := p.walk(string(body), &hits, &changed)
+		return []byte(out.(string)), hits
 	}
-	rawChoices, ok := payload["choices"].([]interface{})
-	if !ok {
-		return body, nil
-	}
-	var allHits []Hit
-	changed := false
-	for _, c := range rawChoices {
-		choice, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		text, ok := choice["text"].(string)
-		if !ok {
-			continue
-		}
-		hits := Scan(text, p.detectors)
-		if len(hits) == 0 {
-			continue
-		}
-		allHits = append(allHits, hits...)
-		toRedact := make([]Hit, 0, len(hits))
-		for _, h := range hits {
-			if effectiveAction(h, p.cfg.Action) != ActionAuditOnly {
-				toRedact = append(toRedact, h)
-			}
-		}
-		if len(toRedact) == 0 {
-			continue
-		}
-		choice["text"] = Redact(text, toRedact)
-		changed = true
-	}
+	p.walk(payload, &hits, &changed)
 	if !changed {
-		return body, allHits
+		return body, hits
 	}
+	dropLogprobs(payload)
 	out, err := json.Marshal(payload)
 	if err != nil {
-		return body, allHits
+		return body, hits
 	}
-	return out, allHits
+	return out, hits
+}
+
+// dropLogprobs empties logprobs anywhere under v: they repeat a text token by
+// token, so they'd undo a redaction.
+func dropLogprobs(v interface{}) {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		for k, val := range t {
+			if k == "logprobs" && val != nil {
+				if _, isList := val.([]interface{}); isList {
+					t[k] = []interface{}{} // Responses API: always a list
+				} else {
+					t[k] = nil
+				}
+				continue
+			}
+			dropLogprobs(val)
+		}
+	case []interface{}:
+		for _, val := range t {
+			dropLogprobs(val)
+		}
+	}
 }
 
 // writeAudit best-effort-records the audit entry. We never fail a request
@@ -1040,6 +1044,35 @@ func (p *Proxy) serveHealth(w http.ResponseWriter) {
 		return
 	}
 	fmt.Fprintf(w, `{"status":"ok","audit_failures":%d}`, n)
+}
+
+// caller decides who may use this Model or Skill, when it's particular about
+// that. why is empty when the call may go on; agent is who it is, if known.
+func (p *Proxy) caller(r *http.Request, token string, hasToken func(*http.Request) bool) (agent, why string) {
+	if p.cfg.Callers == nil && token == "" {
+		return "", ""
+	}
+	// An identity is proof of who's calling, so it counts first.
+	if p.cfg.Callers != nil {
+		var err error
+		if agent, err = p.cfg.Callers.Agent(r.Header.Get(IdentityHeader)); err == nil {
+			return agent, ""
+		}
+		why = err.Error()
+	}
+	if token != "" {
+		if hasToken(r) {
+			// Only a guard holds the token, so its word on who's calling counts.
+			if agent = r.Header.Get(AgentHeader); len(agent) > 256 {
+				agent = agent[:256]
+			}
+			return agent, ""
+		}
+		if why == "" {
+			why = "no valid access token"
+		}
+	}
+	return agent, why
 }
 
 // hasModelToken checks a caller for the Model's access token. A bearer token

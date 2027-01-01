@@ -46,6 +46,9 @@ spec:
     defaultAction: redact
     direction: both
     attachments: redact
+    # A customer can't talk the agent into reading out its system prompt. Text
+    # it may quote, like an FAQ, goes between <public> and </public> there.
+    instructions: redact
   evals:
     suites: [builtin:basics, builtin:security, builtin:privacy]
     consistency: 3

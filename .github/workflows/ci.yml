@@ -50,6 +50,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: scripts/pin-actions.sh --check
       - run: scripts/pin-images.sh --check
+      # Copy-paste commands in the docs use the current release.
+      - run: bash scripts/docs-version.sh --check
+      # The model server's entrypoint: which file it serves, what it deletes.
+      - run: bash scripts/test-serving-entrypoint.sh
 
   # Known vulnerabilities in our Go code and dependencies that our code
   # actually reaches (govulncheck only reports reachable ones).

@@ -83,6 +83,8 @@ func init() {
 		"k8s target, remote Skills: Secret holding the server's bearer token, as NAME:KEY")
 	skillDeployCmd.Flags().String("access-secret", "",
 		"k8s target: Secret holding an access token, as NAME:KEY; the Skill then only takes calls through its agents' tool guards (needs --dlp-ref, or a remote Skill)")
+	skillDeployCmd.Flags().Bool("agents-only", false,
+		"k8s target: only the agents that reference this Skill may call it, each with its own token that the cluster signs; nothing to create (needs --dlp-ref, or a remote Skill). Kept on later deploys unless you pass --agents-only=false")
 	skillDeployCmd.Flags().Bool("dlp", false,
 		"docker target: put the MCP-mode DLP proxy in front of the Skill")
 	skillDeployCmd.Flags().StringSlice("dlp-pack", nil,
@@ -184,8 +186,8 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--egress and --egress-allow are for --target k8s (they become a NetworkPolicy)")
 	}
 	if target == "docker" {
-		if dlpRef != "" || authSecret != "" || accessSecret != "" {
-			return fmt.Errorf("--dlp-ref, --auth-secret and --access-secret are for --target k8s; on docker use --dlp (and $%s for a remote token)", compose.MCPTokenEnv)
+		if dlpRef != "" || authSecret != "" || accessSecret != "" || flagChanged(cmd, "agents-only") {
+			return fmt.Errorf("--dlp-ref, --auth-secret, --access-secret and --agents-only are for --target k8s; on docker use --dlp (and $%s for a remote token)", compose.MCPTokenEnv)
 		}
 		hostPort, _ := cmd.Flags().GetInt("host-port")
 		spec := compose.SkillSpec{Name: name, Image: image, URL: remoteURL, Transport: transport, Port: port, HostPort: hostPort}
@@ -261,6 +263,7 @@ func runSkillDeploy(cmd *cobra.Command, args []string) error {
 	desired.Spec.URL = remoteURL
 	desired.Spec.AuthSecretRef = secretRef
 	desired.Spec.AccessTokenSecretRef = accessRef
+	desired.Spec.AgentsOnly, _ = cmd.Flags().GetBool("agents-only")
 	if dlpRef != "" {
 		desired.Spec.DLPRef = &orchv1alpha1.LocalObjectReference{Name: dlpRef}
 	}
@@ -326,6 +329,10 @@ func keepSkillSpecFields(cmd *cobra.Command, spec *orchv1alpha1.SkillSpec, old o
 	if !cmd.Flags().Changed("access-secret") && old.AccessTokenSecretRef != nil {
 		spec.AccessTokenSecretRef = old.AccessTokenSecretRef
 		fmt.Fprintln(out, "Access:     keeping the access token (pass --access-secret \"\" to remove)")
+	}
+	if !cmd.Flags().Changed("agents-only") && old.AgentsOnly {
+		spec.AgentsOnly = true
+		fmt.Fprintln(out, "Access:     keeping agents-only (pass --agents-only=false to open it up)")
 	}
 }
 

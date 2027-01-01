@@ -7,7 +7,7 @@ bairav blueprint list
 bairav blueprint deploy support-desk --set image=ghcr.io/acme/support-bot:1.4
 ```
 
-That creates a DLPPolicy, a Model, a Skill and an Agent, labelled with the blueprint's name. The agent starts at **L0**: it can only call tools its MCP server marks read-only ([autonomy](production.md#agents-owner-goal-risk-autonomy)).
+That creates a DLPPolicy, a Model, a Skill and an Agent, labelled with the blueprint's name. The agent starts at **L0**: it can only call tools its MCP server marks read-only ([autonomy](agent-autonomy.md)).
 
 ## Built-in blueprints
 
@@ -51,9 +51,9 @@ Every blueprint is checked before it deploys. Errors stop the deploy; warnings a
 | A budget needs `spec.dlp` (the agent's DLP sidecars enforce it) | error | ASI08 |
 | Autonomy L1 or L2 with no approver Secret: nobody can approve or review | warning | ASI09 |
 | A Skill with `tools.approve` below L1 or at L3, and no approver Secret | error | ASI09 |
-| A Skill without `accessTokenSecret`: the agent can call it directly and skip its level and tool rules | warning | ASI03 |
+| A Skill without `agentsOnly` (or `accessTokenSecret`): the agent can call it directly and skip its level and tool rules | warning | ASI03 |
 | A medium- or high-risk agent with tools and no `onInjection: ask` | warning | ASI01 |
-| A budget, and a model without `accessTokenSecret`: the agent can call it directly and skip the budget | warning | ASI08 |
+| A budget, and a model without `agentsOnly` (or `accessTokenSecret`): the agent can call it directly and skip the budget | warning | ASI08 |
 | Autonomy above L0 without `builtin:security` | warning | ASI01 |
 | Above L0, the agent still starts at L0 until promoted | warning | ASI10 |
 | No owner, or no goal | warning | ASI10, ASI01 |
@@ -110,11 +110,11 @@ spec:
   models:
     - name: order-model
       repo: Qwen/Qwen2.5-1.5B-Instruct-GGUF
-      accessTokenSecret: order-model-access   # only the agent's DLP sidecar can call it
+      agentsOnly: true                # only the agent's DLP sidecar can call it
   skills:
     - name: crm
       image: ghcr.io/acme/crm-mcp:2.1   # or url: https://mcp.example.com/sse
-      accessTokenSecret: crm-access       # only the agent's tool guard can call it
+      agentsOnly: true                    # only the agent's tool guard can call it
       tools:                              # rules at every level; * matches anything
         approve: ["refund_order(amount > 50)", close_account]   # these calls wait for a person
         deny: [delete_*]                  # never

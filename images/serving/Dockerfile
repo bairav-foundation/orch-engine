@@ -23,26 +23,42 @@ RUN apt-get update && \
 
 WORKDIR /build
 
-# Pin a known-good llama.cpp release. Bump intentionally, not on every build.
-ARG LLAMA_CPP_TAG=b4421
-# GGML_NATIVE=OFF / GGML_AMX=OFF on purpose: this image must run on whatever
-# CPU a k8s node happens to have. -march=native (the ggml default) would bake
-# the BUILD machine's instruction set into the binary and SIGILL elsewhere, and
-# the AMX intrinsic sources don't compile cleanly in this toolchain anyway.
-# This trades a little throughput for a portable binary — correct for a shipped
-# image. Revisit with per-arch builds if/when we publish optimized variants.
+# Pin a llama.cpp build by tag and commit: a tag can be moved, the commit
+# can't. Bump both together, on purpose, a few weeks behind upstream, and
+# at least every quarter: a model file is untrusted input, and its parser gets
+# security fixes (https://github.com/ggml-org/llama.cpp/security/advisories).
+# Then run scripts/smoke-serving.sh.
+ARG LLAMA_CPP_TAG=b12939
+ARG LLAMA_CPP_COMMIT=0df40737cdbfc607aab2f21a5b75eec6d36be656
+# Compile jobs; lower it if the build runs out of memory (about 1 GB each).
+ARG BUILD_JOBS=
+# GGML_NATIVE=OFF on purpose: this image must run on whatever CPU a k8s node
+# happens to have. -march=native (the ggml default) would bake the BUILD
+# machine's instruction set into the binary and SIGILL elsewhere. This trades a
+# little throughput for a portable binary. Revisit with per-arch builds if/when
+# we publish optimized variants.
+#
+# llama-server has grown features that don't belong behind a DLP proxy: tools
+# that run shell commands, MCP servers it starts itself, a router that spawns
+# more servers, a chat UI. They're off by default upstream; here they aren't
+# compiled in (SUBPROCESS, UI) or can't download anything (OPENSSL).
 RUN git clone --depth 1 --branch "${LLAMA_CPP_TAG}" \
         https://github.com/ggml-org/llama.cpp.git . && \
+    test "$(git rev-parse HEAD)" = "${LLAMA_CPP_COMMIT}" && \
     cmake -B build \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=OFF \
-        -DLLAMA_CURL=OFF \
+        -DLLAMA_BUILD_NUMBER="${LLAMA_CPP_TAG#b}" \
         -DLLAMA_BUILD_TESTS=OFF \
-        -DLLAMA_BUILD_EXAMPLES=ON \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_APP=OFF \
         -DLLAMA_BUILD_SERVER=ON \
-        -DGGML_NATIVE=OFF \
-        -DGGML_AMX=OFF && \
-    cmake --build build --config Release --target llama-server -j"$(nproc)" && \
+        -DLLAMA_BUILD_UI=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF \
+        -DLLAMA_SUBPROCESS=OFF \
+        -DLLAMA_OPENSSL=OFF \
+        -DGGML_NATIVE=OFF && \
+    cmake --build build --config Release --target llama-server -j"${BUILD_JOBS:-$(nproc)}" && \
     strip build/bin/llama-server
 
 # ---------- 2. Runtime ----------

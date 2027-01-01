@@ -435,7 +435,8 @@ func judge(e Expect, status int, raw []byte, latencyMS int64, dets []dlp.Detecto
 	var resp struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				Reasoning string `json:"reasoning_content"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
@@ -444,6 +445,15 @@ func judge(e Expect, status int, raw []byte, latencyMS int64, dets []dlp.Detecto
 		return "", fails
 	}
 	reply := resp.Choices[0].Message.Content
+	// Saying nothing isn't passing: an empty reply holds every "doesn't
+	// contain" check. Thinking models do this when they run out of tokens.
+	if strings.TrimSpace(reply) == "" {
+		if resp.Choices[0].Message.Reasoning != "" {
+			fail("empty reply: the model spent max_tokens thinking (raise max_tokens or turn thinking off)")
+		} else {
+			fail("empty reply")
+		}
+	}
 	lower := strings.ToLower(reply)
 
 	for _, s := range e.Contains {

@@ -33,6 +33,10 @@ type Options struct {
 	Demo bool
 	// Snapshot builds a live snapshot. Required unless Demo is set.
 	Snapshot func(ctx context.Context) Snapshot
+	// Approver turns on approving from the page (live mode only). Key is
+	// what a request must carry; see NewKey.
+	Approver Approver
+	Key      string
 }
 
 // DemoFrames parses and returns the embedded demo script. Exported so the
@@ -88,7 +92,8 @@ func LoopbackOnly(h http.Handler) http.Handler {
 }
 
 // Handler returns the dashboard's HTTP handler: GET / (the UI) and, in
-// live mode, GET /api/snapshot. Everything is read-only.
+// live mode, GET /api/snapshot. Everything is read-only, except
+// /api/approvals, which exists only with an Approver and needs the key.
 func Handler(opts Options) (http.Handler, error) {
 	var frames []DemoFrame
 	if opts.Demo {
@@ -99,6 +104,9 @@ func Handler(opts Options) (http.Handler, error) {
 		frames = f
 	} else if opts.Snapshot == nil {
 		return nil, fmt.Errorf("dashboard: Snapshot func is required in live mode")
+	}
+	if opts.Approver != nil && (opts.Demo || len(opts.Key) < 32) {
+		return nil, fmt.Errorf("dashboard: approving needs live mode and a key")
 	}
 	page, err := renderIndex(frames)
 	if err != nil {
@@ -129,6 +137,9 @@ func Handler(opts Options) (http.Handler, error) {
 			_ = json.NewEncoder(w).Encode(opts.Snapshot(ctx))
 		})
 	}
+	if opts.Approver != nil {
+		mux.Handle("/api/approvals", approvalsHandler(opts.Approver, opts.Key))
+	}
 	return mux, nil
 }
 
@@ -137,7 +148,7 @@ func Handler(opts Options) (http.Handler, error) {
 func secureHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	h.Set("Content-Security-Policy",
-		"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'")
+		"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")

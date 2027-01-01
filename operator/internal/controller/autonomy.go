@@ -268,10 +268,10 @@ func toolGuardEndpoint(s resolvedSkill, i int) string {
 
 // needsGuard reports whether an Agent reaches a Skill through a tool guard:
 // at L0, L1 and L2, when it has rules for the Skill's tools, when tool results
-// are checked for injection, and whenever the Skill asks for an access token,
-// which only a guard may hold.
+// are checked for injection, and whenever the Skill asks for an access token
+// or the agent's identity, which only a guard may hold.
 func needsGuard(a *orchv1alpha1.Agent, s resolvedSkill) bool {
-	if s.access != nil || a.ToolRules(s.name) != nil || a.Spec.OnInjection != "" || a.GoesOnAlert() {
+	if s.access != nil || s.audience != "" || a.ToolRules(s.name) != nil || a.Spec.OnInjection != "" || a.GoesOnAlert() {
 		return true
 	}
 	switch eff, _ := effectiveAutonomy(a); eff {

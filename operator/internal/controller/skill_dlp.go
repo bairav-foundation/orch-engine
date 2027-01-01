@@ -81,6 +81,8 @@ func validateSkill(s *orchv1alpha1.Skill) string {
 		return "spec.authSecretRef is only for remote (url) Skills"
 	case s.Spec.AccessTokenSecretRef != nil && s.Spec.URL == "" && s.Spec.DLPRef == nil:
 		return "spec.accessTokenSecretRef needs the MCP proxy to check it: set spec.dlpRef too"
+	case s.Spec.AgentsOnly && s.Spec.URL == "" && s.Spec.DLPRef == nil:
+		return "spec.agentsOnly needs the MCP proxy to check who's calling: set spec.dlpRef too"
 	}
 	if s.Spec.URL != "" {
 		u, err := url.Parse(s.Spec.URL)

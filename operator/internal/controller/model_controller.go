@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 type ModelReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	Keys   *ClusterKeys // for spec.agentsOnly
 }
 
 // +kubebuilder:rbac:groups=orch.bairavs.com,resources=models,verbs=get;list;watch;create;update;patch;delete
@@ -101,8 +103,29 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 
+	// 0c. The volume for the weights, before the Pod that mounts it.
+	cache, cacheProblem, err := r.applyCache(ctx, &m)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if cacheProblem != "" {
+		base := m.DeepCopy()
+		m.Status.ObservedGeneration = m.Generation
+		meta.SetStatusCondition(&m.Status.Conditions, metav1.Condition{
+			Type: "CacheReady", Status: metav1.ConditionFalse, Reason: "NameTaken", Message: cacheProblem,
+		})
+		if statusChanged(base.Status, m.Status) {
+			if err := r.Status().Patch(ctx, &m, client.MergeFrom(base)); err != nil {
+				return ctrl.Result{}, fmt.Errorf("patch status: %w", err)
+			}
+		}
+		logger.Info("cache volume", "reason", cacheProblem)
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
+
 	// 1. Reconcile the Deployment.
 	desiredDeploy := r.buildDeployment(&m)
+	withModelCache(desiredDeploy, &m)
 	if dlp != nil {
 		withModelDLP(desiredDeploy, dlp, modelPort(&m))
 		for i := range desiredDeploy.Spec.Template.Spec.Containers {
@@ -110,6 +133,25 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 				withModelToken(c, &m)
 			}
 		}
+	}
+	if m.Spec.AgentsOnly {
+		if err := applyCallers(ctx, r.Client, r.Scheme, r.Keys, &m, orchv1alpha1.AccessGrantKindModel); err != nil {
+			// Fail closed: not deployed without it.
+			base := m.DeepCopy()
+			m.Status.ObservedGeneration = m.Generation
+			meta.SetStatusCondition(&m.Status.Conditions, metav1.Condition{
+				Type: agentsOnlyCondition, Status: metav1.ConditionFalse, Reason: "CallersNotReady", Message: err.Error(),
+			})
+			if statusChanged(base.Status, m.Status) {
+				err = errors.Join(err, r.Status().Patch(ctx, &m, client.MergeFrom(base)))
+			}
+			return ctrl.Result{}, err
+		}
+		proxy := "dlp"
+		if m.Spec.IsCloud() {
+			proxy = "gateway"
+		}
+		withCallers(&desiredDeploy.Spec.Template.Spec, proxy, orchv1alpha1.AccessGrantKindModel, m.Name)
 	}
 	if err := ctrl.SetControllerReference(&m, desiredDeploy, r.Scheme); err != nil {
 		return ctrl.Result{}, fmt.Errorf("set deploy owner: %w", err)
@@ -139,6 +181,8 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		} else {
 			meta.RemoveStatusCondition(&newStatus.Conditions, "DLPEnforced")
 		}
+		setCacheCondition(&newStatus.Conditions, cache)
+		setAgentsOnly(&newStatus.Conditions, m.Spec.AgentsOnly)
 		if statusChanged(m.Status, newStatus) {
 			// Patch (merge) rather than Update. The reconciler Owns the
 			// Deployment, so every Deployment status event fires another
@@ -156,6 +200,9 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	logger.V(1).Info("reconciled", "phase", m.Status.Phase)
+	if m.Spec.AgentsOnly {
+		return ctrl.Result{RequeueAfter: keysEvery}, nil // the cluster's keys rotate
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -282,8 +329,8 @@ func (r *ModelReconciler) buildDeployment(m *orchv1alpha1.Model) *appsv1.Deploym
 					}},
 					Volumes: []corev1.Volume{{
 						Name: "models",
-						// emptyDir for v1alpha1 — re-pulls on pod restart. PVC support
-						// is the next iteration; keeps the MVP path zero-config.
+						// Needs no setup, but every new Pod downloads the weights
+						// again. spec.cache replaces it (withModelCache).
 						VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 					}},
 				},
@@ -497,7 +544,12 @@ func (r *ModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&orchv1alpha1.Model{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
+		Owns(&corev1.PersistentVolumeClaim{}). // spec.cache: show when it's bound
 		// spec.dlpRef: a policy becoming Ready (or changing) rolls the Models using it.
 		Watches(&orchv1alpha1.DLPPolicy{}, handler.EnqueueRequestsFromMapFunc(r.modelsForDLPPolicy)).
+		// spec.agentsOnly: a grant, or an agent being suspended, changes who may call.
+		Owns(&corev1.ConfigMap{}).
+		Watches(&orchv1alpha1.Agent{}, handler.EnqueueRequestsFromMapFunc(r.modelsForCallers)).
+		Watches(&orchv1alpha1.AccessGrant{}, handler.EnqueueRequestsFromMapFunc(r.modelsForCallers)).
 		Complete(r)
 }

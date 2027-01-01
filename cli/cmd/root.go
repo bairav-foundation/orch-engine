@@ -38,6 +38,7 @@ connected graph, on Docker or Kubernetes, with data-loss protection built in.
   bairav agent deploy <image> --model m --skill s
   bairav ps | dashboard                see the graph
   bairav dlp test "text"               try the DLP detectors
+  bairav demo                          watch an attack on an agent get stopped
 
 Docs: https://tech.bairavs.com/orch-engine/docs/`,
 	SilenceUsage:  true,
